@@ -232,52 +232,51 @@ def nothing(x):
     pass
 
 
-# 윈도우 생성 (크기 조절 가능)
-cv2.namedWindow("Camera Settings", cv2.WINDOW_NORMAL)
-cv2.resizeWindow("Camera Settings", 500, 900)  # RGB 트랙바 추가로 높이 증가
+# ⭐ 설정 창: OpenCV 트랙바 대신 커스텀 패널 (항목 간격/그룹 제목 지원)
+sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+from settings_panel import SettingsPanel
 
-cv2.namedWindow("1_Frame", cv2.WINDOW_NORMAL)
-cv2.namedWindow("2_frame_transformed", cv2.WINDOW_NORMAL)
-cv2.namedWindow("3_gray_frame", cv2.WINDOW_NORMAL)
-cv2.namedWindow("4_Processed Frame", cv2.WINDOW_NORMAL)
+SETTINGS_ITEMS = [
+    "Camera direction (servo)",
+    ("servo_1_angle", "Cam Pan  L<->R deg", DEFAULT_SERVO_1, 180),
+    ("servo_2_angle", "Cam Tilt Dn<->Up deg", DEFAULT_SERVO_2, 110),
+    "Look area (ROI)",
+    ("roi_top_y", "Look Area Top", 695, 1000),
+    ("roi_bottom_y", "Look Area Bottom", 812, 1000),
+    "Line detection",
+    ("detect_value", "Line Brightness Cut", DEFAULT_DETECT_VALUE, 150),
+    "RGB filter (reflection)",
+    ("r_weight", "RGB Filter  R weight", DEFAULT_R_WEIGHT, 100),
+    ("g_weight", "RGB Filter  G weight", DEFAULT_G_WEIGHT, 100),
+    ("b_weight", "RGB Filter  B weight", DEFAULT_B_WEIGHT, 100),
+    "Decision thresholds",
+    ("direction_threshold", "Turn if L-R diff >", DEFAULT_DIRECTION_THRESHOLD, 500000),
+    ("up_threshold", "Dead End if avg <", DEFAULT_UP_THRESHOLD, 500000),
+    "Motor speed",
+    ("motor_up_speed", "Speed Fast(straight)", DEFAULT_SPEED_UP, 255),
+    ("motor_down_speed", "Speed Slow(turn)", DEFAULT_SPEED_DOWN, 255),
+    "Camera image",
+    ("brightness", "Cam Brightness", DEFAULT_BRIGHTNESS, 100),
+    ("contrast", "Cam Contrast", DEFAULT_CONTRAST, 100),
+    ("saturation", "Cam Color(Saturation)", 0, 100),
+    ("gain", "Cam Gain(Sensitivity)", 0, 100),
+]
+# ⭐ UI 개선: 4개의 개별 창 → 하나의 대시보드 창 (2x2 + 하단 상태바)
+DASHBOARD_WINDOW = "Raspbot Dashboard"
+PANEL_W, PANEL_H = 320, 240
+# 대시보드는 원래 크기 그대로 표시 (패널 1칸 = 320x240, 확대/축소 없음)
+# 설정 트랙바는 별도 창 ("Camera Settings"), 대시보드는 영상만 표시
+settings_panel = SettingsPanel("Camera Settings", SETTINGS_ITEMS)
+cv2.resizeWindow("Camera Settings", 500, 750)
+# AUTOSIZE: 이미지 크기 = 창 크기 (여백 없이 꽉 채움), GUI_NORMAL: Qt 툴바/상태바 숨김
+cv2.namedWindow(DASHBOARD_WINDOW, cv2.WINDOW_AUTOSIZE | cv2.WINDOW_GUI_NORMAL)
+dash_win_w = PANEL_W * 2
+# 한 화면에 나란히 배치: 왼쪽 = 대시보드, 오른쪽 = 설정 창 (겹치지 않게)
+cv2.moveWindow(DASHBOARD_WINDOW, 0, 0)
+cv2.moveWindow("Camera Settings", dash_win_w + 10, 0)
 
-
-# 서보 모터 트랙바
-cv2.createTrackbar("Servo_1_Angle", "Camera Settings", DEFAULT_SERVO_1, 180, nothing)
-cv2.createTrackbar("Servo_2_Angle", "Camera Settings", DEFAULT_SERVO_2, 110, nothing)
-
-# 이미지 처리 트랙바
-cv2.createTrackbar("ROI_Top_Y", "Camera Settings", 695, 1000, nothing)
-cv2.createTrackbar("ROI_Bottom_Y", "Camera Settings", 812, 1000, nothing)
-cv2.createTrackbar(
-    "Direction_Threshold",
-    "Camera Settings",
-    DEFAULT_DIRECTION_THRESHOLD,
-    500000,
-    nothing,
-)
-cv2.createTrackbar(
-    "Up_Threshold", "Camera Settings", DEFAULT_UP_THRESHOLD, 500000, nothing
-)
-cv2.createTrackbar("Brightness", "Camera Settings", DEFAULT_BRIGHTNESS, 100, nothing)
-cv2.createTrackbar("Contrast", "Camera Settings", DEFAULT_CONTRAST, 100, nothing)
-cv2.createTrackbar(
-    "Detect_Value", "Camera Settings", DEFAULT_DETECT_VALUE, 150, nothing
-)
-cv2.createTrackbar("Motor_Up_Speed", "Camera Settings", DEFAULT_SPEED_UP, 255, nothing)
-cv2.createTrackbar(
-    "Motor_Down_Speed", "Camera Settings", DEFAULT_SPEED_DOWN, 255, nothing
-)
-cv2.createTrackbar("Saturation", "Camera Settings", 0, 100, nothing)
-cv2.createTrackbar("Gain", "Camera Settings", 0, 100, nothing)
-
-# ⭐ RGB 가중치 트랙바 추가 (빛 반사 필터링)
-cv2.createTrackbar("R_weight", "Camera Settings", DEFAULT_R_WEIGHT, 100, nothing)
-cv2.createTrackbar("G_weight", "Camera Settings", DEFAULT_G_WEIGHT, 100, nothing)
-cv2.createTrackbar("B_weight", "Camera Settings", DEFAULT_B_WEIGHT, 100, nothing)
-
-print("Trackbars and windows configured successfully")
-print("⭐ RGB weight trackbars added for light reflection filtering\n")
+print("Settings panel and windows configured successfully")
+print("⭐ RGB weight sliders added for light reflection filtering\n")
 
 # ============================
 # 4단계: 이미지 처리 함수 정의
@@ -598,21 +597,125 @@ def process_frame(frame, detect_value, roi_top_y, roi_bottom_y, r_weight, g_weig
     frame_with_rect = apply_roi_visualization(
         frame, pts_src, actual_w, actual_h, top_y, bottom_y
     )
-    cv2.imshow("1_Frame", frame_with_rect)
 
     # 3. 원근 변환 적용
     frame_transformed = apply_perspective_transform(frame, pts_src)
-    cv2.imshow("2_frame_transformed", frame_transformed)
 
     # 4. ⭐ RGB 가중치 기반 그레이스케일 변환 (빛 반사 필터링)
     gray_frame = weighted_gray(frame_transformed, r_weight, g_weight, b_weight)
-    cv2.imshow("3_gray_frame", gray_frame)
 
     # 5. 도로선 감지 (빨간색 + 엷은 회색)
     binary_frame = detect_road_lines(frame_transformed, gray_frame, detect_value)
-    cv2.imshow("4_Processed Frame", binary_frame)
 
-    return binary_frame
+    # ⭐ 화면 출력은 대시보드에서 한 번에 처리
+    return binary_frame, {
+        "frame": frame_with_rect,
+        "transformed": frame_transformed,
+        "gray": gray_frame,
+    }
+
+
+# ============================
+# ⭐ 대시보드 UI 함수
+# ============================
+def _fit_panel(img, title):
+    """이미지를 패널 크기로 맞추고 제목 배지를 붙임"""
+    if img.ndim == 2:
+        img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+    panel = cv2.resize(img, (PANEL_W, PANEL_H))
+    (tw, th), _ = cv2.getTextSize(title, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)
+    cv2.rectangle(panel, (0, PANEL_H - th - 10), (tw + 10, PANEL_H), (40, 40, 40), -1)
+    cv2.putText(panel, title, (5, PANEL_H - 6), cv2.FONT_HERSHEY_SIMPLEX,
+                0.45, (255, 255, 255), 1, cv2.LINE_AA)
+    cv2.rectangle(panel, (0, 0), (PANEL_W - 1, PANEL_H - 1), (80, 80, 80), 1)
+    return panel
+
+
+def draw_histogram_bar(histogram, width, height, direction_threshold):
+    """열 히스토그램 그래프 (도로선 분포를 막대로 표시)"""
+    canvas = np.full((height, width, 3), 25, np.uint8)
+    if len(histogram) == 0:
+        return canvas
+    hist = cv2.resize(histogram.astype(np.float32).reshape(1, -1), (width, 1)).ravel()
+    peak = max(float(hist.max()), 1.0)
+    third = width // 3
+    for x, v in enumerate(hist):
+        h = int(v / peak * (height - 20))
+        zone = 0 if x < third else (1 if x < 2 * third else 2)
+        color = [(255, 200, 0), (0, 220, 0), (255, 200, 0)][zone]
+        cv2.line(canvas, (x, height - 1), (x, height - 1 - h), color, 1)
+    for x in (third, 2 * third):
+        cv2.line(canvas, (x, 0), (x, height), (255, 80, 80), 1)
+    cv2.putText(canvas, "Column histogram (high = road line)", (5, 14),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.4, (200, 200, 200), 1, cv2.LINE_AA)
+    return canvas
+
+
+def draw_status_bar(width, direction, params, fps, paused, show_help):
+    """하단 상태바: 방향 화살표, 모터/LED 상태, FPS, 단축키"""
+    bar = np.full((70, width, 3), 15, np.uint8)
+    colors = {"UP": (0, 220, 0), "LEFT": (0, 200, 255), "RIGHT": (0, 200, 255)}
+    c = colors.get(direction, (200, 200, 200))
+    cx, cy = 35, 35
+    arrows = {"UP": ((cx, cy + 20), (cx, cy - 20)),
+              "LEFT": ((cx + 20, cy), (cx - 20, cy)),
+              "RIGHT": ((cx - 20, cy), (cx + 20, cy))}
+    if direction in arrows:
+        cv2.arrowedLine(bar, *arrows[direction], c, 4, tipLength=0.5)
+    cv2.putText(bar, direction, (70, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, c, 2, cv2.LINE_AA)
+
+    motor_txt = "PAUSED" if paused else ("MOTOR ON" if mouse_use else "MOTOR OFF")
+    motor_col = (0, 165, 255) if paused else ((0, 220, 0) if mouse_use else (0, 0, 255))
+    cv2.putText(bar, motor_txt, (70, 58), cv2.FONT_HERSHEY_SIMPLEX, 0.5, motor_col, 1, cv2.LINE_AA)
+
+    info = (f"FPS {fps:4.1f} | Speed {params['motor_up_speed']}/{params['motor_down_speed']}"
+            f" | LED {'ON' if led_state else 'OFF'} | RGB {params['r_weight']}/"
+            f"{params['g_weight']}/{params['b_weight']}")
+    cv2.putText(bar, info, (200, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (230, 230, 230), 1, cv2.LINE_AA)
+    cv2.putText(bar, "[ESC]Exit [SPACE]Motor [P]Pause [S]Snapshot [L]LED [B]Beep [H]Help",
+                (200, 55), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (150, 150, 150), 1, cv2.LINE_AA)
+    return bar
+
+
+def draw_help_overlay(img):
+    """도움말 오버레이 (H 키)"""
+    lines = [
+        "HELP",
+        "ESC   : Exit",
+        "SPACE : Motor ON/OFF",
+        "P     : Pause driving (car stops)",
+        "S     : Save snapshot (dashboard PNG)",
+        "L / B : LED / Beeper toggle",
+        "H     : Close help",
+        "",
+        "Bright/reflective: R30 G40 B60~80",
+        "Dark: R60 G40 B30",
+    ]
+    overlay = img.copy()
+    x0, y0, x1 = 60, 40, img.shape[1] - 60
+    y1 = y0 + 30 + 24 * len(lines)
+    cv2.rectangle(overlay, (x0, y0), (x1, y1), (20, 20, 20), -1)
+    cv2.addWeighted(overlay, 0.85, img, 0.15, 0, img)
+    for i, t in enumerate(lines):
+        cv2.putText(img, t, (x0 + 20, y0 + 30 + i * 24), cv2.FONT_HERSHEY_SIMPLEX,
+                    0.6 if i == 0 else 0.5, (0, 255, 255) if i == 0 else (240, 240, 240),
+                    2 if i == 0 else 1, cv2.LINE_AA)
+    return img
+
+
+def build_dashboard(views, processed_visual, histogram, direction, params,
+                    fps, paused, show_help):
+    """2x2 패널 + 히스토그램 그래프 + 상태바를 하나의 이미지로 합성"""
+    top = np.hstack([_fit_panel(views["frame"], "1. Camera + ROI"),
+                     _fit_panel(views["transformed"], "2. Bird's-eye view")])
+    bottom = np.hstack([_fit_panel(views["gray"], "3. RGB weighted gray"),
+                        _fit_panel(processed_visual, "4. Line mask + decision")])
+    hist = draw_histogram_bar(histogram, PANEL_W * 2, 80, params["direction_threshold"])
+    status = draw_status_bar(PANEL_W * 2, direction, params, fps, paused, show_help)
+    dash = np.vstack([top, bottom, hist, status])
+    if show_help:
+        dash = draw_help_overlay(dash)
+    return dash
 
 
 print("Image processing functions defined successfully")
@@ -915,9 +1018,26 @@ def handle_keyboard_input():
     Returns:
         str: "EXIT" (종료), "CONTINUE" (계속)
     """
-    global mouse_use, led_state, beep_state  # 전역 변수 사용 선언
+    global mouse_use, led_state, beep_state, paused, show_help  # 전역 변수 사용 선언
 
-    key = cv2.waitKey(30) & 0xFF
+    key = cv2.waitKey(1) & 0xFF
+
+    # 'p': 일시정지 (카메라/화면은 계속, 차량만 정지)
+    if key == ord("p"):
+        paused = not paused
+        if paused:
+            car_stop()
+        print(f"Driving: {'PAUSED' if paused else 'RESUMED'}")
+        return "CONTINUE"
+
+    # 'h': 도움말 토글
+    if key == ord("h"):
+        show_help = not show_help
+        return "CONTINUE"
+
+    # 's': 스냅샷 저장
+    if key == ord("s"):
+        return "SNAPSHOT"
 
     # ESC: 종료
     if key == 27:
@@ -957,29 +1077,8 @@ def handle_keyboard_input():
 
 
 def read_trackbar_values():
-    """트랙바 값 일괄 읽기"""
-    values = {
-        "brightness": cv2.getTrackbarPos("Brightness", "Camera Settings"),
-        "contrast": cv2.getTrackbarPos("Contrast", "Camera Settings"),
-        "saturation": cv2.getTrackbarPos("Saturation", "Camera Settings"),
-        "gain": cv2.getTrackbarPos("Gain", "Camera Settings"),
-        "detect_value": cv2.getTrackbarPos("Detect_Value", "Camera Settings"),
-        "motor_up_speed": cv2.getTrackbarPos("Motor_Up_Speed", "Camera Settings"),
-        "motor_down_speed": cv2.getTrackbarPos("Motor_Down_Speed", "Camera Settings"),
-        "servo_1_angle": cv2.getTrackbarPos("Servo_1_Angle", "Camera Settings"),
-        "servo_2_angle": cv2.getTrackbarPos("Servo_2_Angle", "Camera Settings"),
-        "roi_top_y": cv2.getTrackbarPos("ROI_Top_Y", "Camera Settings"),
-        "roi_bottom_y": cv2.getTrackbarPos("ROI_Bottom_Y", "Camera Settings"),
-        "direction_threshold": cv2.getTrackbarPos(
-            "Direction_Threshold", "Camera Settings"
-        ),
-        "up_threshold": cv2.getTrackbarPos("Up_Threshold", "Camera Settings"),
-        # ⭐ RGB 가중치 읽기
-        "r_weight": cv2.getTrackbarPos("R_weight", "Camera Settings"),
-        "g_weight": cv2.getTrackbarPos("G_weight", "Camera Settings"),
-        "b_weight": cv2.getTrackbarPos("B_weight", "Camera Settings"),
-    }
-    return values
+    """설정 패널 값 일괄 읽기"""
+    return settings_panel.all()
 
 
 def apply_camera_settings(cap, brightness, contrast, saturation, gain):
@@ -1046,6 +1145,12 @@ print("=" * 50)
 start_time = time.time()
 led_state = LED_ON_START
 beep_state = False
+paused = False
+show_help = False
+fps = 0.0
+prev_cam_settings = None  # 카메라 설정이 바뀔 때만 적용 (매 프레임 cap.set 방지)
+prev_servo = None  # 서보 각도가 바뀔 때만 I2C 명령 전송
+snapshot_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "snapshots")
 
 try:
     while True:
@@ -1062,14 +1167,16 @@ try:
         # 트랙바 값 읽기
         params = read_trackbar_values()
 
-        # 카메라 속성 설정
-        apply_camera_settings(
-            cap,
+        # 카메라 속성 설정 (변경 시에만)
+        cam_settings = (
             params["brightness"],
             params["contrast"],
             params["saturation"],
             params["gain"],
         )
+        if cam_settings != prev_cam_settings:
+            apply_camera_settings(cap, *cam_settings)
+            prev_cam_settings = cam_settings
 
         # 프레임 읽기
         ret, frame = cap.read()
@@ -1077,12 +1184,15 @@ try:
             print("Cannot read frame from camera.")
             break
 
-        # 서보 모터 각도 조절
-        rotate_servo(1, params["servo_1_angle"])
-        rotate_servo(2, params["servo_2_angle"])
+        # 서보 모터 각도 조절 (변경 시에만)
+        servo = (params["servo_1_angle"], params["servo_2_angle"])
+        if servo != prev_servo:
+            rotate_servo(1, servo[0])
+            rotate_servo(2, servo[1])
+            prev_servo = servo
 
         # ⭐ RGB 가중치 적용하여 프레임 처리
-        processed_frame = process_frame(
+        processed_frame, views = process_frame(
             frame, 
             params["detect_value"], 
             params["roi_top_y"], 
@@ -1112,24 +1222,36 @@ try:
         processed_frame_visual = visualize_direction_on_frame(
             processed_frame, direction, hist_left, hist_center, hist_right, rgb_weights
         )
-        cv2.imshow("4_Processed Frame", processed_frame_visual)
-
-        control_car(direction, params["motor_up_speed"], params["motor_down_speed"])
+        if not paused:
+            control_car(direction, params["motor_up_speed"], params["motor_down_speed"])
 
         # FPS 계산
         if frame_count % 10 == 0:
             elapsed = time.time() - start_time
-            fps = 10 / elapsed
+            fps = 10 / elapsed if elapsed > 0 else 0.0
             if DEBUG_MODE:
                 print(f"FPS: {fps:.1f}")
             start_time = time.time()
+
+        # ⭐ 대시보드 출력 (한 창에 모든 단계 + 히스토그램 + 상태)
+        dashboard = build_dashboard(
+            views, processed_frame_visual, histogram, direction, params,
+            fps, paused, show_help,
+        )
+        dashboard = settings_panel.compose(dashboard)
+        cv2.imshow(DASHBOARD_WINDOW, dashboard)
 
         # 키 입력 처리
         result = handle_keyboard_input()
         if result == "EXIT":
             break
+        if result == "SNAPSHOT":
+            os.makedirs(snapshot_dir, exist_ok=True)
+            path = os.path.join(snapshot_dir, time.strftime("dash_%Y%m%d_%H%M%S.png"))
+            cv2.imwrite(path, dashboard)
+            print(f"Snapshot saved: {path}")
 
-        time.sleep(0.05)
+        time.sleep(0.02)
 
 except KeyboardInterrupt:
     print("\nInterrupted by user")

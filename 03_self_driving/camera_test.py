@@ -43,24 +43,36 @@ ret, frame = image.read()  # 카메라 데이터 읽기
 if ret:
     image_widget.value = bgr8_to_jpeg(frame)
 
+# 실행 환경 판별: 주피터 노트북이면 위젯, 터미널이면 cv2.imshow 창 사용
+IN_JUPYTER = "display" in globals()
+
 try:
-    # 주피터 노트북 환경에서만 동작하는 함수입니다.
-    # 일반 파이썬 스크립트 실행 시에는 NameError(display not defined)가 발생할 수 있습니다.
-    if "display" in globals():
+    if IN_JUPYTER:
         display(image_widget)  # 카메라 컴포넌트 화면에 표시
     else:
-        print("⚠️ Note: This code is designed for Jupyter Notebook environment.")
-        print("For terminal execution, use cv2.imshow() instead.")
+        print("[INFO] Terminal mode: showing camera in an OpenCV window. Press 'q' or ESC to quit.")
+        if not image.isOpened():
+            print("[ERROR] Camera not opened. Check /dev/video0 connection.")
 
     while True:
         ret, frame = image.read()
-        if ret:
+        if not ret:
+            time.sleep(0.010)
+            continue
+
+        if IN_JUPYTER:
             image_widget.value = bgr8_to_jpeg(frame)
-        time.sleep(0.010)
+            time.sleep(0.010)
+        else:
+            cv2.imshow("Camera Test", frame)
+            key = cv2.waitKey(1) & 0xFF
+            if key in (ord("q"), 27):  # q 또는 ESC로 종료
+                break
 
 except KeyboardInterrupt:
     print(" Program terminated! ")
-    pass
 
 finally:
     image.release()  # 카메라 자원 해제
+    if not IN_JUPYTER:
+        cv2.destroyAllWindows()

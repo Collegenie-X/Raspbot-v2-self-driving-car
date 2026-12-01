@@ -1,1062 +1,793 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Raspbot v2 자율주행 테스트 코드 (기본 기능)
-서보 모터 포함 기본 라인 트레이싱 테스트
+Raspbot v2 자율주행 테스트 코드 (교육용 대시보드 버전)
 
 Copyright (C): 2015-2024, Shenzhen Yahboom Tech
-Modified: 2025-11-30
+Modified: 2026-11-30
 
 ═══════════════════════════════════════════════════════════
-주요 특징:
+전체 흐름 (한 프레임 처리 과정)
 ═══════════════════════════════════════════════════════════
-- 서보 모터 제어 포함 (카메라 각도 조절)
-- 라인 트레이싱 기본 기능 (빨간색/회색 도로선 감지)
-- 히스토그램 3등분 분석 기반 방향 결정
-- 단계별 주석으로 실행 흐름 명확화
+  [카메라] → ① ROI 선택 → ② 원근 변환(Bird's-eye)
+         → ③ 도로선 마스크(빨강 + 밝은 회색)
+         → ④ 3등분 히스토그램 분석 (LEFT / CENTER / RIGHT)
+         → ⑤ 방향 결정 (UP / LEFT / RIGHT)
+         → ⑥ 모터 제어 + LED
+         → ⑦ 대시보드 화면 출력
 
 ═══════════════════════════════════════════════════════════
-교육생 실습 과제:
+화면 구성
 ═══════════════════════════════════════════════════════════
-- 막다른 길 감지 알고리즘 구현
-- 서보 모터를 활용한 대체 경로 탐색 기능 추가
+  "Raspbot Dashboard" 창 하나에 모든 단계를 2x2 격자로 표시
+    ┌──────────────┬──────────────┐
+    │ ① 원본 + ROI │ ② Bird's-eye │
+    ├──────────────┼──────────────┤
+    │ ③ 도로선 마스크│ ④ 분석 패널  │
+    └──────────────┴──────────────┘
+    하단: 상태 바 (모터/LED/FPS/단축키)
+  "Camera Settings" 창: 트랙바로 실시간 파라미터 조정
 
 ═══════════════════════════════════════════════════════════
-실행 단계:
+단축키
 ═══════════════════════════════════════════════════════════
-1단계: 라이브러리 및 모듈 import
-2단계: 하드웨어 초기화 (Raspbot, 카메라, 서보)
-3단계: 트랙바 및 윈도우 설정
-4단계: 이미지 처리 함수 정의
-5단계: 차량 제어 함수 정의
-6단계: 서보 모터 제어 함수 정의
-7단계: 방향 결정 함수 정의
-8단계: 메인 루프 실행
-9단계: 정리 및 종료
+  ESC / q : 종료        SPACE : 모터 ON/OFF
+  l       : LED 토글    b     : 부저 토글
+  d       : 터미널 디버그 로그 ON/OFF
+
+═══════════════════════════════════════════════════════════
+교육생 실습 과제
+═══════════════════════════════════════════════════════════
+  - decide_direction()의 막다른 길 처리를 개선해 보세요.
+  - 서보 모터로 좌우를 둘러보고 더 넓은 쪽을 고르는 기능을 추가해 보세요.
 """
 
-import sys
 import os
-
-# ============================
-# 1단계: 라이브러리 및 모듈 import
-# ============================
-print("=" * 50)
-print("  STEP 1: Loading Libraries...")
-print("=" * 50)
-
-# Raspbot 라이브러리 경로 추가
-sys.path.append(os.path.join(os.path.dirname(__file__), "..", "lib", "raspbot"))
+import random
+import sys
+import time
 
 import cv2
 import numpy as np
-import random
-import time
-from Raspbot_Lib import Raspbot
 
-print("Libraries loaded successfully\n")
+# Raspbot 라이브러리 경로 추가
+sys.path.append(os.path.join(os.path.dirname(__file__), "..", "lib", "raspbot"))
+from Raspbot_Lib import Raspbot  # noqa: E402
 
-# ============================
-# 사용자 설정 영역
-# ============================
-print("=" * 50)
-print("  STEP 2: Loading Configuration...")
-print("=" * 50)
-
-# 기본 속도 설정 (-255 ~ 255)
-DEFAULT_SPEED_UP = 15
-DEFAULT_SPEED_DOWN = 8
-
-# 라인 검출 설정
-DEFAULT_DETECT_VALUE = 120
-DEFAULT_BRIGHTNESS = 32
-DEFAULT_CONTRAST = 0
-
-# 방향 판단 임계값
-DEFAULT_DIRECTION_THRESHOLD = 35000
-DEFAULT_UP_THRESHOLD = 220000
-
-# 중앙 윤곽선 체크 임계값 (0.0 ~ 1.0)
-CENTER_CLEAR_THRESHOLD = 0.2  # 20% 미만이면 중앙이 뚫림 = 직진 (좌우 차이 없을 때만)
-
-# 서보 모터 각도
-DEFAULT_SERVO_1 = 95  # 좌우 각도 (0~180)
-DEFAULT_SERVO_2 = 0  # 상하 각도 (0~110)
-
-# 디버그 모드
-DEBUG_MODE = True
-
-# LED 효과 사용
-USE_LED_EFFECTS = True
-LED_ON_START = True
-
-# 부저 사용
-USE_BEEP = True
-BEEP_ON_START = True
-BEEP_ON_TURN = False
-
-# 모터 사용
-mouse_use = True
-
-# 상태 변수
-led_state = False  # LED 상태
-beep_state = False  # 부저 상태
-frame_count = 0  # 프레임 카운터
-
-print("Configuration loaded successfully\n")
-
-# ============================
-# 2단계: 하드웨어 초기화
-# ============================
-print("=" * 50)
-print("  STEP 3: Initializing Hardware...")
-print("=" * 50)
+sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+from settings_panel import SettingsPanel  # noqa: E402
 
 
-def initialize_raspbot():
-    """Raspbot 하드웨어 초기화"""
+# ═══════════════════════════════════════════════════════════
+# 1. 사용자 설정
+# ═══════════════════════════════════════════════════════════
+class Config:
+    # 카메라 / 처리 해상도
+    CAM_WIDTH = 320
+    CAM_HEIGHT = 240
+    PANEL_W = 320  # 대시보드 한 칸의 크기
+    PANEL_H = 240
+    # 대시보드는 원래 크기 그대로 표시 (패널 1칸 = 320x240, 확대/축소 없음)
+
+    # 모터 속도 (0 ~ 255)
+    SPEED_UP = 15
+    SPEED_DOWN = 8
+
+    # 라인 검출
+    DETECT_VALUE = 120
+    BRIGHTNESS = 32
+    CONTRAST = 0
+
+    # 방향 판단 임계값 (히스토그램 합 기준)
+    DIRECTION_THRESHOLD = 35000  # 좌우 차이가 이보다 크면 회전
+    UP_THRESHOLD = 220000  # 좌우 평균이 이보다 작으면 막다른 길
+    CENTER_CLEAR_RATIO = 0.2  # 중앙 도로선 비율이 20% 미만이면 직진
+
+    # ROI (화면 높이의 1/1000 단위)
+    ROI_TOP = 695
+    ROI_BOTTOM = 812
+
+    # 서보 기본 각도
+    SERVO_1 = 95  # 좌우 (0~180)
+    SERVO_2 = 0  # 상하 (0~110)
+
+    # 기능 ON/OFF
+    USE_LED = True
+    USE_BEEP = True
+    BEEP_ON_START = True
+    DEBUG_LOG = True
+    LOG_EVERY_N_FRAMES = 10
+
+
+SETTINGS_WIN = "Camera Settings"
+DASHBOARD_WIN = "Raspbot Dashboard"
+
+# 색상 (BGR)
+GREEN = (0, 220, 0)
+YELLOW = (0, 220, 255)
+RED = (0, 0, 255)
+BLUE = (255, 140, 0)
+WHITE = (255, 255, 255)
+GRAY = (160, 160, 160)
+DARK = (30, 30, 30)
+
+FONT = cv2.FONT_HERSHEY_SIMPLEX
+
+
+class RobotState:
+    """실행 중 바뀌는 상태값 모음 (전역 변수 대신 사용)"""
+
+    def __init__(self):
+        self.motor_enabled = True
+        self.led_on = False
+        self.beep_on = False
+        self.debug_log = Config.DEBUG_LOG
+        self.frame_count = 0
+        self.fps = 0.0
+        self.last_camera_params = None
+        self.last_servo = (None, None)
+        self.paused = False          # P: 주행 일시정지 (화면은 계속)
+        self.show_help = False       # H: 도움말 오버레이
+        self.last_dashboard = None   # S: 스냅샷 저장용
+
+
+# ═══════════════════════════════════════════════════════════
+# 2. 하드웨어 초기화 / 종료
+# ═══════════════════════════════════════════════════════════
+def print_step(title):
+    print("=" * 55)
+    print(f"  {title}")
+    print("=" * 55)
+
+
+def init_robot():
     try:
         bot = Raspbot()
-        print("Raspbot hardware initialized successfully")
+        print("[OK] Raspbot initialized")
         return bot
     except Exception as e:
-        print(f"Failed to initialize Raspbot: {e}")
+        print(f"[ERROR] Raspbot init failed: {e}")
         sys.exit(1)
 
 
-def initialize_camera(width=320, height=240):
-    """카메라 초기화 및 설정"""
-    try:
-        print("\nInitializing camera...")
+def init_camera():
+    cap = cv2.VideoCapture(0)
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, Config.CAM_WIDTH)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, Config.CAM_HEIGHT)
+    cap.set(cv2.CAP_PROP_BRIGHTNESS, Config.BRIGHTNESS)
+    cap.set(cv2.CAP_PROP_CONTRAST, Config.CONTRAST)
 
-        cap = cv2.VideoCapture(0)
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
-        cap.set(cv2.CAP_PROP_BRIGHTNESS, DEFAULT_BRIGHTNESS)
-        cap.set(cv2.CAP_PROP_CONTRAST, DEFAULT_CONTRAST)
-        cap.set(cv2.CAP_PROP_SATURATION, 50)
-        cap.set(cv2.CAP_PROP_EXPOSURE, 100)
+    ret, frame = cap.read()
+    if not ret or frame is None:
+        cap.release()
+        raise RuntimeError("Cannot read frame from camera (/dev/video0)")
 
-        ret, frame = cap.read()
-        if not ret or frame is None:
-            raise Exception("Cannot read frame from camera")
-
-        actual_height, actual_width = frame.shape[:2]
-        print(f"USB camera initialized successfully")
-        print(f"   - Requested resolution: {width}x{height}")
-        print(f"   - Actual resolution: {actual_width}x{actual_height}")
-
-        return cap
-    except Exception as e:
-        print(f"\nFailed to initialize camera: {e}\n")
-        raise
+    h, w = frame.shape[:2]
+    print(f"[OK] Camera initialized ({w}x{h})")
+    return cap
 
 
-def setup_initial_hardware_state(bot):
-    """초기 하드웨어 상태 설정"""
-    # LED 초기화
-    bot.Ctrl_WQ2812_ALL(0, 0)  # 시작 시 LED OFF
-    print("LED initialized (OFF)")
-
-    # 부저 초기화
-    bot.Ctrl_BEEP_Switch(0)
-    print("Beeper initialized (OFF)")
-
-    # 부저 테스트 (옵션)
-    if BEEP_ON_START and USE_BEEP:
+def beep(bot, times=1, on=0.15, off=0.1):
+    if not Config.USE_BEEP:
+        return
+    for _ in range(times):
         bot.Ctrl_BEEP_Switch(1)
-        time.sleep(0.2)
+        time.sleep(on)
         bot.Ctrl_BEEP_Switch(0)
-        print("Beeper test completed")
+        time.sleep(off)
 
-    # 서보 모터 초기 위치
-    bot.Ctrl_Servo(1, DEFAULT_SERVO_1)
-    bot.Ctrl_Servo(2, DEFAULT_SERVO_2)
-    print(
-        f"Servo motors initialized (S1:{DEFAULT_SERVO_1}deg, S2:{DEFAULT_SERVO_2}deg)"
-    )
 
-    # 모터 정지
+def reset_hardware(bot):
+    bot.Ctrl_WQ2812_ALL(0, 0)
+    bot.Ctrl_BEEP_Switch(0)
+    bot.Ctrl_Servo(1, Config.SERVO_1)
+    bot.Ctrl_Servo(2, Config.SERVO_2)
     for i in range(4):
         bot.Ctrl_Muto(i, 0)
-    print("Motors stopped and initialized")
-    print("=" * 50 + "\n")
+    if Config.BEEP_ON_START:
+        beep(bot, times=1, on=0.2, off=0)
+    print("[OK] LED/Beep off, servos centered, motors stopped")
 
 
-# Raspbot 및 카메라 초기화
-bot = initialize_raspbot()
-
-try:
-    cap = initialize_camera()
-except Exception as e:
-    del bot
-    sys.exit(1)
-
-setup_initial_hardware_state(bot)
-
-# ============================
-# 3단계: 트랙바 및 윈도우 설정
-# ============================
-print("=" * 50)
-print("  STEP 4: Setting up Trackbars and Windows...")
-print("=" * 50)
+def cleanup(bot, cap):
+    print_step("Cleaning up")
+    try:
+        for i in range(4):
+            bot.Ctrl_Muto(i, 0)
+        bot.Ctrl_WQ2812_ALL(0, 0)
+        bot.Ctrl_BEEP_Switch(0)
+        bot.Ctrl_Servo(1, 90)
+        bot.Ctrl_Servo(2, 25)
+    except Exception as e:
+        print(f"[WARN] Hardware cleanup error: {e}")
+    cap.release()
+    cv2.destroyAllWindows()
+    print("[OK] Motors stopped, camera released, windows closed")
 
 
-def nothing(x):
-    """트랙바 콜백 함수"""
-    pass
+# ═══════════════════════════════════════════════════════════
+# 3. 트랙바 (실시간 파라미터 조정)
+# ═══════════════════════════════════════════════════════════
+# (코드에서 쓰는 키, 화면에 보이는 이름, 기본값, 최대값)
+#   화면 이름은 "무엇을 / 어떻게 바뀌는지"가 보이도록 지었습니다.
+TRACKBARS = [
+    "Camera direction (servo)",
+    ("servo_1_angle", "Cam Pan  L<->R deg", Config.SERVO_1, 180),
+    ("servo_2_angle", "Cam Tilt Dn<->Up deg", Config.SERVO_2, 110),
+    "Look area (ROI)",
+    ("roi_top_y", "Look Area Top", Config.ROI_TOP, 1000),
+    ("roi_bottom_y", "Look Area Bottom", Config.ROI_BOTTOM, 1000),
+    "Line detection",
+    ("detect_value", "Line Brightness Cut", Config.DETECT_VALUE, 150),
+    "Decision thresholds",
+    ("direction_threshold", "Turn if L-R diff >", Config.DIRECTION_THRESHOLD, 500000),
+    ("up_threshold", "Dead End if avg <", Config.UP_THRESHOLD, 500000),
+    "Motor speed",
+    ("motor_up_speed", "Speed Fast(straight)", Config.SPEED_UP, 255),
+    ("motor_down_speed", "Speed Slow(turn)", Config.SPEED_DOWN, 255),
+    "Camera image",
+    ("brightness", "Cam Brightness", Config.BRIGHTNESS, 100),
+    ("contrast", "Cam Contrast", Config.CONTRAST, 100),
+    ("saturation", "Cam Color(Saturation)", 0, 100),
+    ("gain", "Cam Gain(Sensitivity)", 0, 100),
+]
 
 
-# 윈도우 생성 (크기 조절 가능)
-# Camera Settings 윈도우를 먼저 생성하고 크기 설정
-cv2.namedWindow("Camera Settings", cv2.WINDOW_NORMAL)
-cv2.resizeWindow("Camera Settings", 500, 800)
-
-cv2.namedWindow("1_Frame", cv2.WINDOW_NORMAL)
-cv2.namedWindow("2_frame_transformed", cv2.WINDOW_NORMAL)
-cv2.namedWindow("3_gray_frame", cv2.WINDOW_NORMAL)
-cv2.namedWindow("4_Processed Frame", cv2.WINDOW_NORMAL)
+SETTINGS_PANEL = None  # setup_windows()에서 생성
 
 
-# 서보 모터 트랙바
-cv2.createTrackbar("Servo_1_Angle", "Camera Settings", DEFAULT_SERVO_1, 180, nothing)
-cv2.createTrackbar("Servo_2_Angle", "Camera Settings", DEFAULT_SERVO_2, 110, nothing)
-
-# 이미지 처리 트랙바 (공백 제거하여 안정성 향상)
-cv2.createTrackbar("ROI_Top_Y", "Camera Settings", 695, 1000, nothing)
-cv2.createTrackbar("ROI_Bottom_Y", "Camera Settings", 812, 1000, nothing)
-cv2.createTrackbar(
-    "Direction_Threshold",
-    "Camera Settings",
-    DEFAULT_DIRECTION_THRESHOLD,
-    500000,
-    nothing,
-)
-cv2.createTrackbar(
-    "Up_Threshold", "Camera Settings", DEFAULT_UP_THRESHOLD, 500000, nothing
-)
-cv2.createTrackbar("Brightness", "Camera Settings", DEFAULT_BRIGHTNESS, 100, nothing)
-cv2.createTrackbar("Contrast", "Camera Settings", DEFAULT_CONTRAST, 100, nothing)
-cv2.createTrackbar(
-    "Detect_Value", "Camera Settings", DEFAULT_DETECT_VALUE, 150, nothing
-)
-cv2.createTrackbar("Motor_Up_Speed", "Camera Settings", DEFAULT_SPEED_UP, 255, nothing)
-cv2.createTrackbar(
-    "Motor_Down_Speed", "Camera Settings", DEFAULT_SPEED_DOWN, 255, nothing
-)
-cv2.createTrackbar("Saturation", "Camera Settings", 0, 100, nothing)
-cv2.createTrackbar("Gain", "Camera Settings", 0, 100, nothing)
-
-print("Trackbars and windows configured successfully\n")
-
-# ============================
-# 4단계: 이미지 처리 함수 정의
-# ============================
-print("=" * 50)
-print("  STEP 5: Defining Image Processing Functions")
-print("=" * 50)
+def setup_windows():
+    global SETTINGS_PANEL
+    # 설정 트랙바는 별도 창 ("Camera Settings"), 대시보드는 영상만 표시
+    SETTINGS_PANEL = SettingsPanel(SETTINGS_WIN, TRACKBARS)
+    cv2.resizeWindow(SETTINGS_WIN, 500, 650)
+    # AUTOSIZE: 이미지 크기 = 창 크기 (여백 없이 꽉 채움), GUI_NORMAL: Qt 툴바/상태바 숨김
+    cv2.namedWindow(DASHBOARD_WIN, cv2.WINDOW_AUTOSIZE | cv2.WINDOW_GUI_NORMAL)
+    win_w = Config.PANEL_W * 2
+    # 한 화면에 나란히 배치: 왼쪽 = 대시보드, 오른쪽 = 설정 창 (겹치지 않게)
+    cv2.moveWindow(DASHBOARD_WIN, 0, 0)
+    cv2.moveWindow(SETTINGS_WIN, win_w + 10, 0)
+    print("[OK] Windows and settings panel ready")
 
 
-def apply_roi_visualization(frame, pts_src, actual_w, actual_h, top_y, bottom_y):
-    """ROI 영역 시각화"""
-    pts = pts_src.reshape((-1, 1, 2)).astype(np.int32)
-    frame_with_rect = cv2.polylines(
-        frame.copy(), [pts], isClosed=True, color=(0, 255, 0), thickness=2
-    )
-
-    cv2.putText(
-        frame_with_rect,
-        f"Resolution: {actual_w}x{actual_h}",
-        (10, 20),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.5,
-        (0, 255, 255),
-        2,
-    )
-    cv2.putText(
-        frame_with_rect,
-        f"ROI Top: {top_y} / Bottom: {bottom_y}",
-        (10, 40),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.5,
-        (0, 255, 255),
-        2,
-    )
-    return frame_with_rect
+def read_params():
+    """설정 패널 값을 딕셔너리로 반환 (예: params['detect_value'])"""
+    return SETTINGS_PANEL.all()
 
 
-def calculate_roi_points(actual_w, actual_h, roi_top_y, roi_bottom_y):
-    """ROI 포인트 계산"""
-    top_y = int(roi_top_y * actual_h / 1000)
-    bottom_y = int(roi_bottom_y * actual_h / 1000)
-    top_y = max(0, min(top_y, actual_h - 1))
-    bottom_y = max(0, min(bottom_y, actual_h - 1))
+def apply_camera_params(cap, params, state):
+    """카메라 설정은 값이 바뀌었을 때만 적용 (매 프레임 set 하면 느려짐)"""
+    cam = (params["brightness"], params["contrast"], params["saturation"], params["gain"])
+    if cam == state.last_camera_params:
+        return
+    cap.set(cv2.CAP_PROP_BRIGHTNESS, cam[0])
+    cap.set(cv2.CAP_PROP_CONTRAST, cam[1])
+    cap.set(cv2.CAP_PROP_SATURATION, cam[2])
+    cap.set(cv2.CAP_PROP_GAIN, cam[3])
+    state.last_camera_params = cam
 
+
+def apply_servo_params(bot, params, state):
+    """서보도 값이 바뀌었을 때만 명령 전송"""
+    servo = (params["servo_1_angle"], min(params["servo_2_angle"], 110))
+    if servo == state.last_servo:
+        return
+    bot.Ctrl_Servo(1, servo[0])
+    bot.Ctrl_Servo(2, servo[1])
+    state.last_servo = servo
+
+
+# ═══════════════════════════════════════════════════════════
+# 4. 영상 처리 (Vision Pipeline)
+# ═══════════════════════════════════════════════════════════
+def compute_roi(frame_w, frame_h, roi_top, roi_bottom, margin=10):
+    """① ROI 사다리꼴(여기서는 사각형) 꼭짓점 계산"""
+    top_y = int(np.clip(roi_top * frame_h / 1000, 0, frame_h - 1))
+    bottom_y = int(np.clip(roi_bottom * frame_h / 1000, 0, frame_h - 1))
     if top_y >= bottom_y:
         top_y = max(0, bottom_y - 50)
-
-    margin = 10
-    pts_src = np.float32(
+    pts = np.float32(
         [
             [margin, bottom_y],
-            [actual_w - margin, bottom_y],
-            [actual_w - margin, top_y],
+            [frame_w - margin, bottom_y],
+            [frame_w - margin, top_y],
             [margin, top_y],
         ]
     )
-
-    return pts_src, top_y, bottom_y
-
-
-def apply_perspective_transform(frame, pts_src, target_w=320, target_h=240):
-    """원근 변환 적용"""
-    pts_dst = np.float32([[0, target_h], [target_w, target_h], [target_w, 0], [0, 0]])
-    mat_affine = cv2.getPerspectiveTransform(pts_src, pts_dst)
-    frame_transformed = cv2.warpPerspective(frame, mat_affine, (target_w, target_h))
-    return frame_transformed
+    return pts, top_y, bottom_y
 
 
-def detect_road_lines(color_frame, gray_frame, detect_value):
+def warp_to_birdseye(frame, pts_src, out_w, out_h):
+    """② 원근 변환: ROI 영역을 위에서 내려다본 이미지로 펼침"""
+    pts_dst = np.float32([[0, out_h], [out_w, out_h], [out_w, 0], [0, 0]])
+    matrix = cv2.getPerspectiveTransform(pts_src, pts_dst)
+    return cv2.warpPerspective(frame, matrix, (out_w, out_h))
+
+
+def detect_road_lines(color_img, detect_value):
     """
-    도로선 감지 (빨간색 + 엷은 회색) - 교육용 단순 버전
-
-    처리 방식:
-    1. HSV 변환하여 빨간색 범위 감지
-    2. 밝기로 엷은 회색(흰색 계열) 감지
-    3. 두 마스크 결합
-    4. 노이즈 제거
-
-    결과:
-    - 빨간색/회색 도로선: 255 (흰색)
-    - 검정색 도로/장애물: 0 (검정)
-
-    히스토그램 해석:
-    - 합이 클수록 = 도로선이 많음 = 막힘 또는 경계
-    - 합이 작을수록 = 검정 도로가 많음 = 주행 가능
+    ③ 도로선 마스크 만들기
+      - 빨간색 선 (HSV 색상 0~10, 170~180)
+      - 밝은 회색/흰색 선 (밝기 기준)
+      결과: 도로선 = 255(흰색), 도로 = 0(검정)
     """
-    # 1. HSV 변환 (빨간색 감지를 위해)
-    hsv_frame = cv2.cvtColor(color_frame, cv2.COLOR_BGR2HSV)
+    hsv = cv2.cvtColor(color_img, cv2.COLOR_BGR2HSV)
+    mask_red = cv2.inRange(hsv, (0, 70, 50), (10, 255, 255)) | cv2.inRange(
+        hsv, (170, 70, 50), (180, 255, 255)
+    )
 
-    # 빨간색 범위 감지 (HSV에서 빨간색은 0도 근처와 180도 근처 두 영역)
-    # 빨간색 범위 1: 0-10도
-    lower_red1 = np.array([0, 70, 50])
-    upper_red1 = np.array([10, 255, 255])
-    mask_red1 = cv2.inRange(hsv_frame, lower_red1, upper_red1)
+    gray = cv2.cvtColor(color_img, cv2.COLOR_BGR2GRAY)
+    bright_threshold = max(detect_value - 30, 80)
+    _, mask_gray = cv2.threshold(gray, bright_threshold, 255, cv2.THRESH_BINARY)
 
-    # 빨간색 범위 2: 170-180도
-    lower_red2 = np.array([170, 70, 50])
-    upper_red2 = np.array([180, 255, 255])
-    mask_red2 = cv2.inRange(hsv_frame, lower_red2, upper_red2)
+    mask = cv2.bitwise_or(mask_red, mask_gray)
 
-    # 두 빨간색 마스크 결합
-    mask_red = cv2.bitwise_or(mask_red1, mask_red2)
-
-    # 2. 엷은 회색/흰색 감지 (밝기 기준)
-    # detect_value를 기준으로 밝은 영역 감지
-    threshold_gray = max(detect_value - 30, 80)
-    _, mask_gray = cv2.threshold(gray_frame, threshold_gray, 255, cv2.THRESH_BINARY)
-
-    # 너무 어두운 부분(검정 도로)은 제외
-    dark_threshold = 50  # 50 이하는 확실한 검정 도로
-    _, mask_dark = cv2.threshold(gray_frame, dark_threshold, 255, cv2.THRESH_BINARY)
-    mask_gray = cv2.bitwise_and(mask_gray, mask_dark)
-
-    # 3. 빨간색과 회색 마스크 결합
-    mask_lines = cv2.bitwise_or(mask_red, mask_gray)
-
-    # 4. 노이즈 제거
     kernel = np.ones((3, 3), np.uint8)
-    mask_lines = cv2.morphologyEx(mask_lines, cv2.MORPH_CLOSE, kernel)
-    mask_lines = cv2.morphologyEx(mask_lines, cv2.MORPH_OPEN, kernel)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
+    return mask
 
-    return mask_lines
 
-
-def apply_binary_threshold(gray_frame, detect_value):
+def analyze_zones(mask):
     """
-    기본 이진화 (호환성을 위해 유지)
-    실제로는 detect_road_lines 사용 권장
+    ④ 마스크를 세로 3등분하여 각 구역의 도로선 양 계산
+      sum   : 흰 픽셀 값의 합 (트랙바 임계값과 비교하는 값)
+      ratio : 구역 안에서 도로선이 차지하는 비율 (0.0 ~ 1.0)
+              → 낮을수록 주행 가능
     """
-    _, binary_frame = cv2.threshold(gray_frame, detect_value, 255, cv2.THRESH_BINARY)
+    h, w = mask.shape[:2]
+    column_sum = np.sum(mask, axis=0)  # 열 별 히스토그램
+    bounds = [(0, w // 3), (w // 3, 2 * w // 3), (2 * w // 3, w)]
 
-    kernel = np.ones((5, 5), np.uint8)
-    binary_frame = cv2.morphologyEx(binary_frame, cv2.MORPH_CLOSE, kernel)
-    binary_frame = cv2.morphologyEx(binary_frame, cv2.MORPH_OPEN, kernel)
+    zones = {}
+    for name, (x0, x1) in zip(("left", "center", "right"), bounds):
+        s = int(np.sum(column_sum[x0:x1]))
+        zones[name] = {"sum": s, "ratio": s / ((x1 - x0) * h * 255)}
+    zones["histogram"] = column_sum
+    return zones
 
-    return binary_frame
 
-
-def visualize_direction_on_frame(
-    binary_frame, direction, left_sum, center_sum, right_sum
-):
+# ═══════════════════════════════════════════════════════════
+# 5. 방향 결정
+# ═══════════════════════════════════════════════════════════
+def decide_direction(zones, direction_threshold, up_threshold):
     """
-    프레임에 방향 정보 시각화 (3등분 방식)
+    ⑤ 우선순위에 따라 방향 결정
 
-    Args:
-        binary_frame: 이진화된 프레임
-        direction: 결정된 방향 (LEFT/UP/RIGHT)
-        left_sum: 좌측 영역 히스토그램 합
-        center_sum: 중앙 영역 히스토그램 합
-        right_sum: 우측 영역 히스토그램 합
+      1) |R - L| > Direction_Threshold  → 도로선이 적은 쪽으로 회전
+      2) 중앙 비율 < CENTER_CLEAR_RATIO  → 직진
+      3) (L + R) / 2 < Up_Threshold     → 막다른 길: 랜덤 회전
+      4) 그 외                           → 직진
 
-    시각화 요소:
-    - 방향 표시 (DIR: LEFT/UP/RIGHT)
-    - 히스토그램 합계 (작을수록 도로 많음)
-    - 3등분 영역 구분선 및 라벨
+    Returns: (direction, reason)
     """
-    # 컬러 이미지로 변환 (텍스트 표시를 위해)
-    frame_color = cv2.cvtColor(binary_frame, cv2.COLOR_GRAY2BGR)
-    h, w = frame_color.shape[:2]
+    left = zones["left"]["sum"]
+    right = zones["right"]["sum"]
+    center_ratio = zones["center"]["ratio"]
 
-    # 방향 텍스트 배경
-    overlay = frame_color.copy()
-    cv2.rectangle(overlay, (0, 0), (w, 90), (0, 0, 0), -1)
-    cv2.addWeighted(overlay, 0.7, frame_color, 0.3, 0, frame_color)
+    diff = right - left
+    if abs(diff) > direction_threshold:
+        direction = "LEFT" if diff > 0 else "RIGHT"
+        return direction, f"1) |R-L|={abs(diff)} > {direction_threshold}"
 
-    # 방향 텍스트 표시
-    direction_text = f"DIR: {direction}"
-    direction_color = (0, 255, 0) if direction == "UP" else (0, 255, 255)
-    cv2.putText(
-        frame_color,
-        direction_text,
-        (10, 30),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        1.0,
-        direction_color,
-        2,
-    )
+    if center_ratio < Config.CENTER_CLEAR_RATIO:
+        return "UP", f"2) center {center_ratio:.0%} < {Config.CENTER_CLEAR_RATIO:.0%}"
 
-    # 히스토그램 값 표시
-    hist_text = f"L:{left_sum:7d} C:{center_sum:7d} R:{right_sum:7d}"
-    cv2.putText(
-        frame_color,
-        hist_text,
-        (10, 60),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.45,
-        (255, 255, 255),
-        1,
-    )
+    avg = (left + right) // 2
+    if avg < up_threshold:
+        return random.choice(["LEFT", "RIGHT"]), f"3) DEAD END avg={avg} < {up_threshold}"
 
-    # 비율 표시 (작을수록 주행 가능)
-    height_in_frame = binary_frame.shape[0]
-    max_possible = height_in_frame * 255
-    left_ratio = left_sum / (max_possible / 3)
-    center_ratio = center_sum / (max_possible / 3)
-    right_ratio = right_sum / (max_possible / 3)
-
-    ratio_text = (
-        f"Ratio(Low=OK) - L:{left_ratio:.2f} C:{center_ratio:.2f} R:{right_ratio:.2f}"
-    )
-    cv2.putText(
-        frame_color,
-        ratio_text,
-        (10, 80),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.4,
-        (200, 200, 200),
-        1,
-    )
-
-    # 도로선 감지 설명
-    cv2.putText(
-        frame_color,
-        "White=RoadLine(Red/Gray) Black=Road",
-        (10, 100),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.35,
-        (150, 150, 150),
-        1,
-    )
-
-    # 3등분 구분선 표시
-    left_line = w // 3
-    right_line = 2 * w // 3
-
-    # 왼쪽 구분선 (파란색)
-    cv2.line(frame_color, (left_line, 0), (left_line, h), (255, 0, 0), 2)
-    # 오른쪽 구분선 (파란색)
-    cv2.line(frame_color, (right_line, 0), (right_line, h), (255, 0, 0), 2)
-
-    # LEFT/CENTER/RIGHT 라벨 (하단)
-    label_y = h - 10
-    cv2.putText(
-        frame_color,
-        "LEFT",
-        (w // 6 - 20, label_y),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.6,
-        (255, 255, 0),
-        2,
-    )
-    cv2.putText(
-        frame_color,
-        "CENTER",
-        (w // 2 - 35, label_y),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.6,
-        (0, 255, 0),
-        2,
-    )
-    cv2.putText(
-        frame_color,
-        "RIGHT",
-        (5 * w // 6 - 25, label_y),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.6,
-        (255, 255, 0),
-        2,
-    )
-
-    return frame_color
+    return "UP", "4) default straight"
 
 
-def process_frame(frame, detect_value, roi_top_y, roi_bottom_y):
-    """
-    프레임 처리 및 도로선 검출
-
-    처리 단계:
-    1. 실제 해상도 확인 및 ROI 계산
-    2. ROI 영역 시각화
-    3. 원근 변환 적용
-    4. 그레이스케일 변환
-    5. 도로선 감지 (빨간색 + 엷은 회색)
-    """
-    # 1. 실제 해상도 확인 및 ROI 계산
-    actual_h, actual_w = frame.shape[:2]
-    pts_src, top_y, bottom_y = calculate_roi_points(
-        actual_w, actual_h, roi_top_y, roi_bottom_y
-    )
-
-    # 2. ROI 영역 시각화
-    frame_with_rect = apply_roi_visualization(
-        frame, pts_src, actual_w, actual_h, top_y, bottom_y
-    )
-    cv2.imshow("1_Frame", frame_with_rect)
-
-    # 3. 원근 변환 적용
-    frame_transformed = apply_perspective_transform(frame, pts_src)
-    cv2.imshow("2_frame_transformed", frame_transformed)
-
-    # 4. 그레이스케일 변환 (참고용)
-    gray_frame = cv2.cvtColor(frame_transformed, cv2.COLOR_BGR2GRAY)
-    cv2.imshow("3_gray_frame", gray_frame)
-
-    # 5. 도로선 감지 (빨간색 + 엷은 회색)
-    binary_frame = detect_road_lines(frame_transformed, gray_frame, detect_value)
-    cv2.imshow("4_Processed Frame", binary_frame)
-
-    return binary_frame
+# ═══════════════════════════════════════════════════════════
+# 6. 차량 제어
+# ═══════════════════════════════════════════════════════════
+def set_motors(bot, state, m0, m1, m2, m3):
+    if not state.motor_enabled:
+        m0 = m1 = m2 = m3 = 0
+    for i, speed in enumerate((m0, m1, m2, m3)):
+        bot.Ctrl_Muto(i, speed)
 
 
-print("Image processing functions defined successfully\n")
-
-# ============================
-# 5단계: 차량 제어 함수 정의
-# ============================
-print("=" * 50)
-print("  STEP 6: Defining Car Control Functions")
-print("=" * 50)
+def stop_car(bot, state):
+    set_motors(bot, state, 0, 0, 0, 0)
 
 
-def set_motor_speeds(motor_0, motor_1, motor_2, motor_3):
-    """모터 속도 설정"""
-    if not mouse_use:
-        bot.Ctrl_Muto(0, 0)
-        bot.Ctrl_Muto(1, 0)
-        bot.Ctrl_Muto(2, 0)
-        bot.Ctrl_Muto(3, 0)
-        return
-    bot.Ctrl_Muto(0, motor_0)
-    bot.Ctrl_Muto(1, motor_1)
-    bot.Ctrl_Muto(2, motor_2)
-    bot.Ctrl_Muto(3, motor_3)
-
-
-def car_run(speed_left, speed_right):
-    """전진"""
-    set_motor_speeds(speed_left, speed_left, speed_right, speed_right)
-
-
-def car_stop():
-    """정지"""
-    set_motor_speeds(0, 0, 0, 0)
-
-
-def car_left(speed_left, speed_right):
-    """좌회전 (제자리 회전)"""
-    set_motor_speeds(-speed_left, -speed_left, speed_right, speed_right)
-
-
-def car_right(speed_left, speed_right):
-    """우회전 (제자리 회전)"""
-    set_motor_speeds(speed_left, speed_left, -speed_right, -speed_right)
-
-
-def set_led_effect(mode):
-    """LED 효과 설정"""
-    if not USE_LED_EFFECTS:
-        return
-    bot.Ctrl_WQ2812_ALL(1, mode)
-
-
-def log_car_action(action_name, speed=None):
-    """차량 동작 로그 출력"""
-    if not DEBUG_MODE:
-        return
-    if speed:
-        print(f"{action_name} - Speed: {speed}")
-    else:
-        print(action_name)
-
-
-def control_car(direction, up_speed, down_speed):
-    """차량 제어 메인 함수"""
+def drive(bot, state, direction, up_speed, down_speed):
+    """⑥ 방향에 따라 모터와 LED 제어"""
     if direction == "UP":
-        car_run(up_speed, up_speed)
-        log_car_action("FORWARD", up_speed)
-        set_led_effect(1)
+        set_motors(bot, state, up_speed, up_speed, up_speed, up_speed)
+        led_mode = 1
     elif direction == "LEFT":
-        car_left(down_speed, up_speed)
-        log_car_action("TURN LEFT")
-        set_led_effect(3)
+        set_motors(bot, state, -down_speed, -down_speed, up_speed, up_speed)
+        led_mode = 3
     elif direction == "RIGHT":
-        car_right(up_speed, down_speed)
-        log_car_action("TURN RIGHT")
-        set_led_effect(3)
+        set_motors(bot, state, up_speed, up_speed, -down_speed, -down_speed)
+        led_mode = 3
+    else:
+        stop_car(bot, state)
+        return
+    if Config.USE_LED and state.motor_enabled:
+        bot.Ctrl_WQ2812_ALL(1, led_mode)
 
 
-print("Car control functions defined successfully\n")
+# ═══════════════════════════════════════════════════════════
+# 7. 대시보드 UI (교육용 시각화)
+# ═══════════════════════════════════════════════════════════
+def draw_label(img, text, step_color=YELLOW):
+    """패널 상단에 단계 제목 띠 그리기"""
+    cv2.rectangle(img, (0, 0), (img.shape[1], 22), DARK, -1)
+    cv2.putText(img, text, (6, 16), FONT, 0.5, step_color, 1, cv2.LINE_AA)
+    return img
 
-# ============================
-# 6단계: 서보 모터 제어 함수 정의
-# ============================
-print("=" * 50)
-print("  STEP 7: Defining Servo Motor Control Functions")
-print("=" * 50)
+
+def fit_panel(img):
+    if img.ndim == 2:
+        img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+    return cv2.resize(img, (Config.PANEL_W, Config.PANEL_H))
 
 
-def rotate_servo(servo_id, angle):
+def panel_camera(frame, pts_src, top_y, bottom_y):
+    """① 원본 영상 + ROI 영역 표시"""
+    img = frame.copy()
+    overlay = img.copy()
+    cv2.fillPoly(overlay, [pts_src.astype(np.int32)], (0, 255, 0))
+    cv2.addWeighted(overlay, 0.25, img, 0.75, 0, img)
+    cv2.polylines(img, [pts_src.astype(np.int32)], True, GREEN, 2)
+    img = fit_panel(img)
+    draw_label(img, "1. Camera + ROI (green)")
+    cv2.putText(img, f"ROI y: {top_y} ~ {bottom_y}", (6, Config.PANEL_H - 8),
+                FONT, 0.45, WHITE, 1, cv2.LINE_AA)
+    return img
+
+
+def panel_birdseye(warped):
+    """② 원근 변환 결과"""
+    img = fit_panel(warped)
+    return draw_label(img, "2. Bird's-eye view")
+
+
+def panel_mask(mask, zones, direction):
+    """③ 도로선 마스크 + 3구역 색칠 (선택된 구역 강조)"""
+    img = fit_panel(mask)
+    w, h = Config.PANEL_W, Config.PANEL_H
+    chosen = {"LEFT": 0, "UP": 1, "RIGHT": 2}.get(direction)
+
+    overlay = img.copy()
+    for i in range(3):
+        x0, x1 = i * w // 3, (i + 1) * w // 3
+        color = GREEN if i == chosen else (90, 60, 0)
+        cv2.rectangle(overlay, (x0, 22), (x1, h), color, -1)
+    cv2.addWeighted(overlay, 0.25, img, 0.75, 0, img)
+
+    for x in (w // 3, 2 * w // 3):
+        cv2.line(img, (x, 22), (x, h), BLUE, 2)
+
+    for i, name in enumerate(("left", "center", "right")):
+        cx = i * w // 3 + w // 6
+        text = f"{zones[name]['ratio']:.0%}"
+        (tw, _), _ = cv2.getTextSize(text, FONT, 0.6, 2)
+        cv2.putText(img, text, (cx - tw // 2, h - 10), FONT, 0.6, YELLOW, 2, cv2.LINE_AA)
+
+    return draw_label(img, "3. Road-line mask (white=line)")
+
+
+def draw_arrow(img, direction, center, size=38):
+    cx, cy = center
+    color = GREEN if direction == "UP" else YELLOW
+    if direction == "UP":
+        start, end = (cx, cy + size), (cx, cy - size)
+    elif direction == "LEFT":
+        start, end = (cx + size, cy), (cx - size, cy)
+    else:
+        start, end = (cx - size, cy), (cx + size, cy)
+    cv2.arrowedLine(img, start, end, color, 8, tipLength=0.45)
+
+
+RULES = [
+    "1  |R-L| > DirTh   -> turn",
+    "2  C < 20%         -> straight",
+    "3  avg(L,R) < UpTh -> dead end",
+    "4  otherwise       -> straight",
+]
+
+
+def ratio_color(ratio):
+    """도로선 비율에 따른 색: 초록(주행 가능) / 노랑 / 빨강(막힘)"""
+    if ratio < Config.CENTER_CLEAR_RATIO:
+        return GREEN
+    return YELLOW if ratio < 0.5 else RED
+
+
+def draw_zone_bars(img, zones, x0=10, top=48, bottom=118):
+    """구역별 도로선 비율 막대 + 퍼센트 숫자 + 20% 기준선"""
+    max_bar = bottom - top
+    bar_w, gap = 38, 18
+    for i, name in enumerate(("left", "center", "right")):
+        ratio = zones[name]["ratio"]
+        x = x0 + i * (bar_w + gap)
+        bar_h = int(min(ratio, 1.0) * max_bar)
+        cv2.rectangle(img, (x, top), (x + bar_w, bottom), (70, 70, 70), 1)
+        cv2.rectangle(img, (x, bottom - bar_h), (x + bar_w, bottom), ratio_color(ratio), -1)
+        pct = f"{ratio:.0%}"
+        (tw, _), _ = cv2.getTextSize(pct, FONT, 0.42, 1)
+        cv2.putText(img, pct, (x + (bar_w - tw) // 2, top - 5), FONT, 0.42, WHITE, 1, cv2.LINE_AA)
+        cv2.putText(img, name[0].upper(), (x + 13, bottom + 15), FONT, 0.5, GRAY, 1, cv2.LINE_AA)
+
+    # 직진 기준선 (20%)
+    clear_y = bottom - int(Config.CENTER_CLEAR_RATIO * max_bar)
+    right_end = x0 + 3 * bar_w + 2 * gap
+    for xs in range(x0 - 4, right_end + 4, 8):  # 점선
+        cv2.line(img, (xs, clear_y), (xs + 4, clear_y), (0, 200, 0), 1)
+    cv2.putText(img, "20%", (right_end + 4, clear_y + 4), FONT, 0.35, (0, 200, 0), 1, cv2.LINE_AA)
+
+
+def draw_balance_gauge(img, diff, threshold, y=152, x0=12, x1=308):
     """
-    서보 모터 회전
-
-    단계:
-    1. Servo 2 각도 제한 확인 (최대 110도)
-    2. 서보 모터 제어
+    좌우 균형 게이지 (R - L)
+      가운데 회색 구간 = |R-L| <= DirTh (회전 안 함)
+      마커가 회색 구간을 벗어나면 회전
     """
-    if servo_id == 2 and angle > 110:
-        angle = 110
-    bot.Ctrl_Servo(servo_id, angle)
+    cx = (x0 + x1) // 2
+    half = (x1 - x0) // 2
+    span = max(2 * threshold, abs(diff) * 1.1, 1)  # 화면 스케일
+    th_px = int(threshold / span * half)
+
+    cv2.putText(img, "L <", (x0, y - 8), FONT, 0.38, GRAY, 1, cv2.LINE_AA)
+    cv2.putText(img, "> R  lines balance", (x1 - 112, y - 8), FONT, 0.38, GRAY, 1, cv2.LINE_AA)
+    cv2.rectangle(img, (x0, y), (x1, y + 10), (0, 90, 120), -1)          # 회전 구간
+    cv2.rectangle(img, (cx - th_px, y), (cx + th_px, y + 10), (90, 90, 90), -1)  # 직진 구간
+    cv2.line(img, (cx, y - 2), (cx, y + 12), WHITE, 1)
+
+    mx = int(cx + np.clip(diff / span, -1, 1) * half)
+    turning = abs(diff) > threshold
+    color = YELLOW if turning else WHITE
+    tri = np.array([[mx, y + 11], [mx - 6, y + 21], [mx + 6, y + 21]], np.int32)
+    cv2.fillPoly(img, [tri], color)
+    label = f"R-L = {diff:+,}   (DirTh {threshold:,})"
+    cv2.putText(img, label, (x0, y + 34), FONT, 0.38, color, 1, cv2.LINE_AA)
 
 
-print("Servo motor control functions defined successfully\n")
-
-# ============================
-# 7단계: 방향 결정 함수 정의
-# ============================
-print("=" * 50)
-print("  STEP 8: Defining Direction Decision Functions")
-print("=" * 50)
-
-
-def analyze_histogram(histogram):
-    """
-    히스토그램 3등분 분석
-
-    분할 방식:
-    - LEFT:   0% ~ 33% (왼쪽 1/3)
-    - CENTER: 33% ~ 66% (중앙 1/3)
-    - RIGHT:  66% ~ 100% (오른쪽 1/3)
-
-    이진화 값 (도로선 감지):
-    - 검정색 도로 = 0 (주행 가능 영역)
-    - 빨간색/회색 도로선 = 255 (경계/막힘)
-
-    히스토그램 합산 해석:
-    - 합이 작을수록 = 검정 도로가 많음 = 주행 가능 영역
-    - 합이 클수록 = 도로선이 많음 = 경계/막힘
-
-    반비례 관계:
-    - ratio가 낮을수록 = 주행 가능
-    - ratio가 높을수록 = 막힘
-    """
-    length = len(histogram)
-
-    # 3등분 경계
-    left_end = length // 3
-    right_start = 2 * length // 3
-
-    # 각 영역의 히스토그램 합계
-    left_sum = int(np.sum(histogram[:left_end]))
-    center_sum = int(np.sum(histogram[left_end:right_start]))
-    right_sum = int(np.sum(histogram[right_start:]))
-
-    # 정규화 (0~1 범위로 변환하여 비율 계산)
-    left_ratio = left_sum / (left_end * 255) if left_end > 0 else 0
-    center_ratio = (
-        center_sum / ((right_start - left_end) * 255)
-        if (right_start - left_end) > 0
-        else 0
-    )
-    right_ratio = (
-        right_sum / ((length - right_start) * 255) if (length - right_start) > 0 else 0
-    )
-
-    return left_sum, center_sum, right_sum, left_ratio, center_ratio, right_ratio
+def draw_rule_list(img, fired, y=200):
+    """규칙 1~4 중 이번 프레임에서 적용된 규칙만 강조 (2열 배치)"""
+    for i, text in enumerate(RULES):
+        col, row = i % 2, i // 2
+        x, yy = 8 + col * 158, y + row * 16
+        active = (i + 1) == fired
+        if active:
+            cv2.rectangle(img, (x - 3, yy - 11), (x + 152, yy + 4), (0, 90, 0), -1)
+        short = text.split("->")[0].strip()
+        cv2.putText(img, short, (x, yy), FONT, 0.36, WHITE if active else (110, 110, 110),
+                    1, cv2.LINE_AA)
 
 
+def panel_analysis(zones, direction, reason, params):
+    """④ 분석 패널: 구역 막대 / 결정 방향 / 좌우 균형 게이지 / 규칙 목록"""
+    w, h = Config.PANEL_W, Config.PANEL_H
+    img = np.full((h, w, 3), 22, np.uint8)
+    draw_label(img, "4. Zone analysis -> Decision")
+
+    draw_zone_bars(img, zones)
+
+    # 결정 방향 카드
+    dir_color = GREEN if direction == "UP" else YELLOW
+    cv2.rectangle(img, (200, 30), (310, 132), (50, 50, 50), -1)
+    cv2.rectangle(img, (200, 30), (310, 132), dir_color, 1)
+    draw_arrow(img, direction, (255, 72), size=26)
+    label = "STRAIGHT" if direction == "UP" else direction
+    (tw, _), _ = cv2.getTextSize(label, FONT, 0.55, 2)
+    cv2.putText(img, label, (255 - tw // 2, 122), FONT, 0.55, dir_color, 2, cv2.LINE_AA)
+
+    diff = zones["right"]["sum"] - zones["left"]["sum"]
+    draw_balance_gauge(img, diff, params["direction_threshold"])
+
+    fired = int(reason[0]) if reason[:1].isdigit() else 0
+    draw_rule_list(img, fired)
+    return img
 
 
-def decide_direction(
-    histogram, direction_threshold, up_threshold, detect_value, roi_top_y, roi_bottom_y
-):
-    """
-    히스토그램 기반 방향 결정 (3등분 분석 - 교육용 단순 버전)
-
-    처리 단계 (우선순위 순):
-    1. 히스토그램 3등분 분석 (LEFT, CENTER, RIGHT)
-    2. 좌우 차이 체크 (최우선) - abs(right - left) > direction_threshold → 회전
-    3. 중앙 윤곽선 체크 - center_ratio < CENTER_CLEAR_THRESHOLD → 직진
-    4. 막다른 골목 감지 - (left + right) / 2 < up_threshold → 랜덤 선택
-    5. 기본 동작 - 직진
-
-    임계값 설명:
-    - direction_threshold: 좌우 차이 임계값 (최우선)
-      abs(right - left) > threshold → 회전 필요
-      
-    - CENTER_CLEAR_THRESHOLD: 0.2 (20%)
-      center_ratio < 0.2 → 중앙에 윤곽선 적음 → 직진 가능
-      
-    - up_threshold: 막다른 골목 감지 임계값
-      (left + right) / 2 < threshold → 막다른 골목
-
-    로직 (도로선 감지 모드):
-    - 합이 작음 = 검정 도로 많음 = 주행 가능 (도로선 적음)
-    - 합이 큼 = 도로선 많음 = 경계/막힘 (빨간색/회색선)
-
-    우선순위:
-    1. abs(right - left) > threshold → LEFT/RIGHT 회전 (최우선!) ⭐
-    2. center_ratio < 0.2 → 직진 (중앙 뚫림)
-    3. 좌우 평균 < up_threshold → 막다른 골목 → 부저 3번 + 랜덤
-    4. 기본 → 직진
-
-    Returns:
-        tuple: (direction, left_sum, center_sum, right_sum) - 방향과 히스토그램 분석값
-    """
-    # 1. 히스토그램 3등분 분석
-    left_sum, center_sum, right_sum, left_ratio, center_ratio, right_ratio = (
-        analyze_histogram(histogram)
-    )
-
-    if DEBUG_MODE:
-        print(f"Histogram Analysis (Road Line Detection):")
-        print(
-            f"  LEFT:   {left_sum:7d} (ratio: {left_ratio:.3f}) - Lower = More drivable"
-        )
-        print(
-            f"  CENTER: {center_sum:7d} (ratio: {center_ratio:.3f}) - Lower = More drivable"
-        )
-        print(
-            f"  RIGHT:  {right_sum:7d} (ratio: {right_ratio:.3f}) - Lower = More drivable"
-        )
-        print(
-            f"  L-R Diff: {right_sum - left_sum:7d} | Threshold: {direction_threshold}"
-        )
-
-    # 2. 좌우 차이 체크 (최우선)
-    # right_sum이 크면 = 오른쪽에 도로선 많음 = 왼쪽으로 회전
-    # left_sum이 크면 = 왼쪽에 도로선 많음 = 오른쪽으로 회전
-    if abs(right_sum - left_sum) > direction_threshold:
-        if right_sum > left_sum:
-            # 오른쪽에 도로선이 많음 = 왼쪽이 더 주행 가능
-            direction = "LEFT"
-        else:
-            # 왼쪽에 도로선이 많음 = 오른쪽이 더 주행 가능
-            direction = "RIGHT"
-
-        if DEBUG_MODE:
-            print(f"Decision: Turn {direction} (less road lines on that side)")
-
-        return direction, left_sum, center_sum, right_sum
-
-    # 3. 중앙 윤곽선 체크
-    # center_ratio가 낮으면 = 중앙에 검정 도로 많음 = 윤곽선 없음 = 직진 가능
-    if center_ratio < CENTER_CLEAR_THRESHOLD:
-        if DEBUG_MODE:
-            print(
-                f"  Center is CLEAR (ratio: {center_ratio:.3f} < {CENTER_CLEAR_THRESHOLD})"
-            )
-            print("Decision: Go STRAIGHT (center has minimal road lines)")
-
-        return "UP", left_sum, center_sum, right_sum
-
-    # 4. 막다른 골목 감지
-    # 조건: 좌우 영역의 평균 합이 up_threshold보다 작으면 막힘
-    # (좌우가 비슷하게 막혀있고 전체적으로 도로선이 적음 = 막다른 골목)
-    left_right_avg = (left_sum + right_sum) // 2
-
-    if DEBUG_MODE:
-        print(f"  L-R Average: {left_right_avg:7d} | Up Threshold: {up_threshold}")
-
-    # up_threshold를 좌우 평균으로 비교 (낮으면 막힘)
-    if left_right_avg < up_threshold:
-        if DEBUG_MODE:
-            print("\n" + "=" * 60)
-            print("WARNING: Dead End Detected!")
-            print("=" * 60)
-            print(f"L-R Average: {left_right_avg} < Threshold: {up_threshold}")
-            print("Action: Random direction selection (no servo search)")
-
-        # Beep alarm for dead end (3 times: beep-beep-beep)
-        if USE_BEEP:
-            for _ in range(3):
-                bot.Ctrl_BEEP_Switch(1)
-                time.sleep(0.15)  # Beep
-                bot.Ctrl_BEEP_Switch(0)
-                time.sleep(0.1)  # Short pause
-
-        # Random direction selection (instead of rotate_servo_and_check_direction)
-        random_direction = random.choice(["LEFT", "RIGHT"])
-
-        if DEBUG_MODE:
-            print(f"Random Direction Selected: {random_direction}")
-            print("=" * 60 + "\n")
-
-        return random_direction, left_sum, center_sum, right_sum
-
-    # 5. 직진 (기본값)
-    if DEBUG_MODE:
-        print("Decision: Go straight (default)")
-
-    return "UP", left_sum, center_sum, right_sum
+HIST_H = 80  # 히스토그램 그래프 높이
 
 
-print("Direction decision functions defined successfully\n")
+def histogram_strip(histogram, width, height=HIST_H):
+    """열 히스토그램 그래프: 도로선이 많은 열일수록 막대가 높음"""
+    img = np.full((height, width, 3), 25, np.uint8)
+    if len(histogram):
+        hist = cv2.resize(histogram.astype(np.float32).reshape(1, -1), (width, 1)).ravel()
+        peak = max(float(hist.max()), 1.0)
+        third = width // 3
+        for x, v in enumerate(hist):
+            color = GREEN if third <= x < 2 * third else BLUE
+            cv2.line(img, (x, height - 1), (x, height - 1 - int(v / peak * (height - 22))), color, 1)
+        for x in (third, 2 * third):
+            cv2.line(img, (x, 18), (x, height), RED, 1)
+    cv2.putText(img, "5. Column histogram (high = more road line)", (6, 14),
+                FONT, 0.42, YELLOW, 1, cv2.LINE_AA)
+    return img
 
-# ============================
-# 보조 함수 정의
-# ============================
-print("=" * 50)
-print("  Defining Helper Functions")
-print("=" * 50)
+
+HELP_LINES = [
+    "HELP",
+    "ESC / q : quit",
+    "SPACE   : motor ON/OFF",
+    "p       : pause driving (screen keeps running)",
+    "s       : save snapshot (snapshots/*.png)",
+    "l / b   : LED / beeper toggle",
+    "d       : debug log toggle",
+    "h       : close help",
+]
 
 
-def handle_keyboard_input():
-    """
-    키보드 입력 처리
+def help_overlay(img):
+    """도움말 오버레이 (h 키)"""
+    x0, y0, x1 = 60, 40, img.shape[1] - 60
+    y1 = y0 + 30 + 26 * len(HELP_LINES)
+    overlay = img.copy()
+    cv2.rectangle(overlay, (x0, y0), (x1, y1), DARK, -1)
+    cv2.addWeighted(overlay, 0.85, img, 0.15, 0, img)
+    for i, t in enumerate(HELP_LINES):
+        cv2.putText(img, t, (x0 + 20, y0 + 30 + i * 26), FONT, 0.6 if i == 0 else 0.5,
+                    YELLOW if i == 0 else WHITE, 2 if i == 0 else 1, cv2.LINE_AA)
+    return img
 
-    Returns:
-        str: "EXIT" (종료), "CONTINUE" (계속)
-    """
-    global mouse_use, led_state, beep_state  # 전역 변수 사용 선언
 
-    key = cv2.waitKey(30) & 0xFF
+def status_bar(state, params, width):
+    """하단 상태 바: 모터/LED/속도/FPS + 단축키 안내"""
+    bar = np.full((60, width, 3), 45, np.uint8)
+    if state.paused:
+        motor_txt, motor_col = "PAUSED", (0, 165, 255)
+    else:
+        motor_txt = "MOTOR ON" if state.motor_enabled else "MOTOR OFF"
+        motor_col = GREEN if state.motor_enabled else RED
+    cv2.putText(bar, motor_txt, (10, 24), FONT, 0.6, motor_col, 2, cv2.LINE_AA)
+    info = (f"LED {'ON' if state.led_on else 'OFF'} | "
+            f"Speed up/down {params['motor_up_speed']}/{params['motor_down_speed']} | "
+            f"FPS {state.fps:.1f} | Frame {state.frame_count}")
+    cv2.putText(bar, info, (140, 24), FONT, 0.45, WHITE, 1, cv2.LINE_AA)
+    keys = "[ESC/q] quit [SPACE] motor [p] pause [s] snap [l] LED [b] beep [d] log [h] help"
+    cv2.putText(bar, keys, (10, 50), FONT, 0.45, GRAY, 1, cv2.LINE_AA)
+    return bar
 
-    # ESC: 종료
-    if key == 27:
-        print("\nExiting...")
-        return "EXIT"
 
-    # SPACE: 모터 토글 (ON/OFF)
-    elif key == 32:
-        mouse_use = not mouse_use
-        if mouse_use:
-            print("\n" + "=" * 50)
-            print("Motor: ENABLED")
-            print("=" * 50)
-        else:
-            print("\n" + "=" * 50)
-            print("Motor: DISABLED (Camera and display continue)")
-            print("=" * 50)
-            car_stop()  # 즉시 모터 정지
+def build_dashboard(frame, pts_src, top_y, bottom_y, warped, mask,
+                    zones, direction, reason, params, state):
+    """⑦ 4개 패널 + 상태 바를 하나의 이미지로 합침"""
+    top = np.hstack([panel_camera(frame, pts_src, top_y, bottom_y), panel_birdseye(warped)])
+    bottom = np.hstack([panel_mask(mask, zones, direction),
+                        panel_analysis(zones, direction, reason, params)])
+    grid = np.vstack([top, bottom])
+    dash = np.vstack([grid, histogram_strip(zones["histogram"], grid.shape[1]),
+                      status_bar(state, params, grid.shape[1])])
+    return help_overlay(dash) if state.show_help else dash
 
-    # 'l': LED 토글
+
+# ═══════════════════════════════════════════════════════════
+# 8. 키보드 / 로그
+# ═══════════════════════════════════════════════════════════
+def handle_key(bot, state):
+    """Returns False 이면 종료"""
+    key = cv2.waitKey(1) & 0xFF
+    if key in (27, ord("q")):
+        return False
+    if key == 32:
+        state.motor_enabled = not state.motor_enabled
+        print(f"\n>>> Motor {'ENABLED' if state.motor_enabled else 'DISABLED'}")
+        if not state.motor_enabled:
+            stop_car(bot, state)
     elif key == ord("l"):
-        led_state = not led_state
-        if led_state:
-            bot.Ctrl_WQ2812_ALL(1, 2)
-            print(f"LED: ON")
-        else:
-            bot.Ctrl_WQ2812_ALL(0, 0)
-            print(f"LED: OFF")
-
-    # 'b': 부저 토글
+        state.led_on = not state.led_on
+        bot.Ctrl_WQ2812_ALL(1 if state.led_on else 0, 2 if state.led_on else 0)
+        print(f">>> LED {'ON' if state.led_on else 'OFF'}")
     elif key == ord("b"):
-        beep_state = not beep_state
-        bot.Ctrl_BEEP_Switch(1 if beep_state else 0)
-        print(f"Beep: {'ON' if beep_state else 'OFF'}")
-
-    return "CONTINUE"
-
-
-def read_trackbar_values():
-    """트랙바 값 일괄 읽기"""
-    values = {
-        "brightness": cv2.getTrackbarPos("Brightness", "Camera Settings"),
-        "contrast": cv2.getTrackbarPos("Contrast", "Camera Settings"),
-        "saturation": cv2.getTrackbarPos("Saturation", "Camera Settings"),
-        "gain": cv2.getTrackbarPos("Gain", "Camera Settings"),
-        "detect_value": cv2.getTrackbarPos("Detect_Value", "Camera Settings"),
-        "motor_up_speed": cv2.getTrackbarPos("Motor_Up_Speed", "Camera Settings"),
-        "motor_down_speed": cv2.getTrackbarPos("Motor_Down_Speed", "Camera Settings"),
-        "servo_1_angle": cv2.getTrackbarPos("Servo_1_Angle", "Camera Settings"),
-        "servo_2_angle": cv2.getTrackbarPos("Servo_2_Angle", "Camera Settings"),
-        "roi_top_y": cv2.getTrackbarPos("ROI_Top_Y", "Camera Settings"),
-        "roi_bottom_y": cv2.getTrackbarPos("ROI_Bottom_Y", "Camera Settings"),
-        "direction_threshold": cv2.getTrackbarPos(
-            "Direction_Threshold", "Camera Settings"
-        ),
-        "up_threshold": cv2.getTrackbarPos("Up_Threshold", "Camera Settings"),
-    }
-    return values
+        state.beep_on = not state.beep_on
+        bot.Ctrl_BEEP_Switch(1 if state.beep_on else 0)
+        print(f">>> Beep {'ON' if state.beep_on else 'OFF'}")
+    elif key == ord("p"):
+        state.paused = not state.paused
+        if state.paused:
+            stop_car(bot, state)
+        print(f">>> Driving {'PAUSED' if state.paused else 'RESUMED'}")
+    elif key == ord("h"):
+        state.show_help = not state.show_help
+    elif key == ord("s") and state.last_dashboard is not None:
+        out_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "snapshots")
+        os.makedirs(out_dir, exist_ok=True)
+        path = os.path.join(out_dir, time.strftime("dash_%Y%m%d_%H%M%S.png"))
+        cv2.imwrite(path, state.last_dashboard)
+        print(f">>> Snapshot saved: {path}")
+    elif key == ord("d"):
+        state.debug_log = not state.debug_log
+        print(f">>> Debug log {'ON' if state.debug_log else 'OFF'}")
+    return True
 
 
-def apply_camera_settings(cap, brightness, contrast, saturation, gain):
-    """카메라 속성 설정"""
-    cap.set(cv2.CAP_PROP_BRIGHTNESS, brightness)
-    cap.set(cv2.CAP_PROP_CONTRAST, contrast)
-    cap.set(cv2.CAP_PROP_SATURATION, saturation)
-    cap.set(cv2.CAP_PROP_GAIN, gain)
+def log_frame(state, zones, direction, reason):
+    if not state.debug_log or state.frame_count % Config.LOG_EVERY_N_FRAMES:
+        return
+    z = zones
+    print(f"[#{state.frame_count:05d}] {direction:<5} | "
+          f"L {z['left']['ratio']:.0%}  C {z['center']['ratio']:.0%}  R {z['right']['ratio']:.0%} | "
+          f"{reason} | FPS {state.fps:.1f}")
 
 
-def cleanup_and_exit(bot, cap):
-    """정리 및 종료"""
-    print("\n" + "=" * 50)
-    print("  STEP 10: Cleaning up and Exiting")
-    print("=" * 50)
+# ═══════════════════════════════════════════════════════════
+# 9. 한 프레임 처리 + 메인 루프
+# ═══════════════════════════════════════════════════════════
+def process_one_frame(bot, cap, state):
+    """카메라 1프레임을 읽어 ①~⑦ 전체 과정을 수행. 실패 시 False"""
+    params = read_params()
+    apply_camera_params(cap, params, state)
+    apply_servo_params(bot, params, state)
 
-    car_stop()
-    print("Motors stopped")
+    ret, frame = cap.read()
+    if not ret:
+        print("[ERROR] Cannot read frame from camera")
+        return False
 
-    # LED 끄기
-    bot.Ctrl_WQ2812_ALL(0, 0)
-    print("LED turned off")
+    h, w = frame.shape[:2]
+    pts_src, top_y, bottom_y = compute_roi(w, h, params["roi_top_y"], params["roi_bottom_y"])
+    warped = warp_to_birdseye(frame, pts_src, Config.CAM_WIDTH, Config.CAM_HEIGHT)
+    mask = detect_road_lines(warped, params["detect_value"])
+    zones = analyze_zones(mask)
 
-    # 부저 끄기
-    bot.Ctrl_BEEP_Switch(0)
-    print("Beeper turned off")
+    direction, reason = decide_direction(
+        zones, params["direction_threshold"], params["up_threshold"])
+    if state.paused:
+        stop_car(bot, state)
+    else:
+        if reason.startswith("3)"):
+            beep(bot, times=3)  # 막다른 길 경고음
+        drive(bot, state, direction, params["motor_up_speed"], params["motor_down_speed"])
 
-    # 서보 초기 위치
-    bot.Ctrl_Servo(1, 90)
-    bot.Ctrl_Servo(2, 25)
-    print("Servo motors returned to initial position")
-
-    cap.release()
-    cv2.destroyAllWindows()
-    print("Camera released")
-
-    del bot
-    print("Raspbot object deleted")
-
-    print("\nCleanup completed successfully!")
-    print("=" * 50)
+    dashboard = build_dashboard(frame, pts_src, top_y, bottom_y, warped, mask,
+                                zones, direction, reason, params, state)
+    dashboard = SETTINGS_PANEL.compose(dashboard)
+    state.last_dashboard = dashboard
+    cv2.imshow(DASHBOARD_WIN, dashboard)
+    log_frame(state, zones, direction, reason)
+    return True
 
 
-print("Helper functions defined successfully\n")
+def main():
+    print_step("STEP 1: Hardware init")
+    bot = init_robot()
+    try:
+        cap = init_camera()
+    except Exception as e:
+        print(f"[ERROR] {e}")
+        sys.exit(1)
+    reset_hardware(bot)
 
-# ============================
-# 8단계: 메인 루프 실행
-# ============================
-print("=" * 50)
-print("  STEP 9: Starting Main Loop")
-print("=" * 50)
-print("Controls:")
-print("  ESC   : Exit")
-print("  SPACE : Pause/Resume (Motor Stop)")
-print("  'l'   : Toggle LED")
-print("  'b'   : Toggle Beeper")
-print("=" * 50)
+    print_step("STEP 2: UI setup")
+    setup_windows()
 
-start_time = time.time()
-led_state = LED_ON_START
-beep_state = False
+    print_step("STEP 3: Main loop  (ESC/q quit, SPACE motor on/off)")
+    state = RobotState()
+    t0 = time.time()
 
-try:
-    while True:
-        frame_count += 1
+    try:
+        while True:
+            state.frame_count += 1
+            if not process_one_frame(bot, cap, state):
+                break
 
-        # 프레임 상태 표시 (10프레임마다)
-        if frame_count % 10 == 0:
-            print("\n" + "-" * 50)
-            print(
-                f"Frame: {frame_count} | Motor: {'ON' if mouse_use else 'OFF'} | LED: {'ON' if led_state else 'OFF'} | Beep: {'ON' if beep_state else 'OFF'}"
-            )
-            print("-" * 50)
+            if state.frame_count % 10 == 0:
+                now = time.time()
+                state.fps = 10 / (now - t0) if now > t0 else 0.0
+                t0 = now
 
-        # 트랙바 값 읽기
-        params = read_trackbar_values()
+            if not handle_key(bot, state):
+                print("\nExit requested")
+                break
+    except KeyboardInterrupt:
+        print("\nInterrupted by user")
+    except Exception:
+        import traceback
+        traceback.print_exc()
+    finally:
+        cleanup(bot, cap)
 
-        # 카메라 속성 설정
-        apply_camera_settings(
-            cap,
-            params["brightness"],
-            params["contrast"],
-            params["saturation"],
-            params["gain"],
-        )
 
-        # 프레임 읽기
-        ret, frame = cap.read()
-        if not ret:
-            print("Cannot read frame from camera.")
-            break
-
-        # 서보 모터 각도 조절
-        rotate_servo(1, params["servo_1_angle"])
-        rotate_servo(2, params["servo_2_angle"])
-
-        # 프레임 처리
-        processed_frame = process_frame(
-            frame, params["detect_value"], params["roi_top_y"], params["roi_bottom_y"]
-        )
-        histogram = np.sum(processed_frame, axis=0)
-
-        # 방향 결정 및 제어
-        if DEBUG_MODE and frame_count % 10 == 0:
-            print(f"\n--- Frame {frame_count} ---")
-
-        direction, hist_left, hist_center, hist_right = decide_direction(
-            histogram,
-            params["direction_threshold"],
-            params["up_threshold"],
-            params["detect_value"],
-            params["roi_top_y"],
-            params["roi_bottom_y"],
-        )
-
-        # 방향 정보 시각화
-        processed_frame_visual = visualize_direction_on_frame(
-            processed_frame, direction, hist_left, hist_center, hist_right
-        )
-        cv2.imshow("4_Processed Frame", processed_frame_visual)
-
-        control_car(direction, params["motor_up_speed"], params["motor_down_speed"])
-
-        # FPS 계산
-        if frame_count % 10 == 0:
-            elapsed = time.time() - start_time
-            fps = 10 / elapsed
-            if DEBUG_MODE:
-                print(f"FPS: {fps:.1f}")
-            start_time = time.time()
-
-        # 키 입력 처리
-        result = handle_keyboard_input()
-        if result == "EXIT":
-            break
-
-        time.sleep(0.05)
-
-except KeyboardInterrupt:
-    print("\nInterrupted by user")
-except Exception as e:
-    print(f"\nError occurred: {e}")
-    import traceback
-
-    traceback.print_exc()
-
-# ============================
-# 9단계: 정리 및 종료
-# ============================
-finally:
-    cleanup_and_exit(bot, cap)
+if __name__ == "__main__":
+    main()

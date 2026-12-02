@@ -119,7 +119,8 @@ class RobotState:
 
     def __init__(self):
         self.motor_enabled = True
-        self.led_on = False
+        self.led_on = Config.USE_LED  # l: LED 바(WS2812) ON/OFF
+        self.led_color = None        # 현재 LED 바 색 번호 (None = 꺼짐)
         self.beep_on = False
         self.debug_log = Config.DEBUG_LOG
         self.frame_count = 0
@@ -408,8 +409,26 @@ def drive(bot, state, direction, up_speed, down_speed):
     else:
         stop_car(bot, state)
         return
-    if Config.USE_LED and state.motor_enabled:
-        bot.Ctrl_WQ2812_ALL(1, led_mode)
+    set_led_bar(bot, state, led_mode if state.motor_enabled else None)
+
+
+# LED 바 색 번호 → 화면 표시용 (이름, BGR)
+LED_COLORS = {0: ("RED", (0, 0, 255)), 1: ("GREEN", (0, 220, 0)), 2: ("BLUE", (255, 80, 0)),
+              3: ("YELLOW", (0, 220, 255)), 4: ("PURPLE", (200, 0, 200)),
+              5: ("CYAN", (255, 220, 0)), 6: ("WHITE", (255, 255, 255))}
+
+
+def set_led_bar(bot, state, color):
+    """LED 바 색 설정 (l 로 꺼져 있거나 color=None 이면 끔). 바뀔 때만 명령 전송"""
+    if not state.led_on:
+        color = None
+    if color == state.led_color:
+        return
+    if color is None:
+        bot.Ctrl_WQ2812_ALL(0, 0)
+    else:
+        bot.Ctrl_WQ2812_ALL(1, color)
+    state.led_color = color
 
 
 # ═══════════════════════════════════════════════════════════
@@ -613,7 +632,7 @@ HELP_LINES = [
     "SPACE   : motor ON/OFF",
     "p       : pause driving (screen keeps running)",
     "s       : save snapshot (snapshots/*.png)",
-    "l / b   : LED / beeper toggle",
+    "l / b   : LED bar / beeper toggle",
     "d       : debug log toggle",
     "h       : close help",
 ]
@@ -641,10 +660,18 @@ def status_bar(state, params, width):
         motor_txt = "MOTOR ON" if state.motor_enabled else "MOTOR OFF"
         motor_col = GREEN if state.motor_enabled else RED
     cv2.putText(bar, motor_txt, (10, 24), FONT, 0.6, motor_col, 2, cv2.LINE_AA)
-    info = (f"LED {'ON' if state.led_on else 'OFF'} | "
-            f"Speed up/down {params['motor_up_speed']}/{params['motor_down_speed']} | "
+    # LED 바 표시: 실제 켜진 색의 막대 8칸 (꺼지면 어두운 칸)
+    lx = 140
+    cv2.putText(bar, "LED", (lx, 24), FONT, 0.45, WHITE, 1, cv2.LINE_AA)
+    name, col = LED_COLORS.get(state.led_color, ("OFF", (70, 70, 70)))
+    for i in range(8):
+        x = lx + 34 + i * 11
+        cv2.rectangle(bar, (x, 12), (x + 8, 26), col, -1)
+    cv2.putText(bar, name if state.led_on else "OFF", (lx + 126, 24), FONT, 0.45,
+                col if state.led_on else GRAY, 1, cv2.LINE_AA)
+    info = (f"Speed up/down {params['motor_up_speed']}/{params['motor_down_speed']} | "
             f"FPS {state.fps:.1f} | Frame {state.frame_count}")
-    cv2.putText(bar, info, (140, 24), FONT, 0.45, WHITE, 1, cv2.LINE_AA)
+    cv2.putText(bar, info, (lx + 190, 24), FONT, 0.45, WHITE, 1, cv2.LINE_AA)
     keys = "[ESC/q] quit [SPACE] motor [p] pause [s] snap [l] LED [b] beep [d] log [h] help"
     cv2.putText(bar, keys, (10, 50), FONT, 0.45, GRAY, 1, cv2.LINE_AA)
     return bar
@@ -677,8 +704,8 @@ def handle_key(bot, state):
             stop_car(bot, state)
     elif key == ord("l"):
         state.led_on = not state.led_on
-        bot.Ctrl_WQ2812_ALL(1 if state.led_on else 0, 2 if state.led_on else 0)
-        print(f">>> LED {'ON' if state.led_on else 'OFF'}")
+        set_led_bar(bot, state, None)  # 끄기 (켤 때는 다음 프레임에 주행 색으로 켜짐)
+        print(f">>> LED bar {'ON' if state.led_on else 'OFF'}")
     elif key == ord("b"):
         state.beep_on = not state.beep_on
         bot.Ctrl_BEEP_Switch(1 if state.beep_on else 0)
@@ -687,6 +714,7 @@ def handle_key(bot, state):
         state.paused = not state.paused
         if state.paused:
             stop_car(bot, state)
+            set_led_bar(bot, state, None)
         print(f">>> Driving {'PAUSED' if state.paused else 'RESUMED'}")
     elif key == ord("h"):
         state.show_help = not state.show_help

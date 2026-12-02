@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-[05단계 - 라즈봇] 자율주행 + best.onnx 주사위 검출  ── 파일 하나로 완결된 버전
+[04단계 - 라즈봇] 자율주행 + best.onnx 주사위 검출  ── 파일 하나로 완결된 버전
 
   - 03_self_driving/2_autoplot___rgb_filter.py (자율주행) 전체
   - 03_self_driving/settings_panel.py (설정 창)
@@ -16,11 +16,11 @@
   (Raspbot_Lib 은 라즈봇에 이미 설치된 것을 사용)
 
 실행 (라즈봇 VNC 터미널):
-  python3 05_drive_onnx.py                          # 주사위가 보이면 정지 + 삐익, 사라지고 3초 뒤 다시 주행
-  python3 05_drive_onnx.py --resume-delay 5         # 사라진 뒤 5초 기다렸다 출발
-  python3 05_drive_onnx.py --no-stop                # 정지하지 않고 박스만 표시
-  python3 05_drive_onnx.py --conf 0.3 --every 2
-  python3 05_drive_onnx.py --model 다른경로/best.onnx
+  python3 04_drive_onnx.py                          # 주사위가 보이면 정지 + 삐익, 사라지고 3초 뒤 다시 주행
+  python3 04_drive_onnx.py --resume-delay 5         # 사라진 뒤 5초 기다렸다 출발
+  python3 04_drive_onnx.py --no-stop                # 정지하지 않고 박스만 표시
+  python3 04_drive_onnx.py --conf 0.3 --every 2
+  python3 04_drive_onnx.py --model 다른경로/best.onnx
 
 키: SPACE 모터 ON/OFF, P 일시정지, S 스냅샷, L LED, B 부저, ESC 종료
 
@@ -37,14 +37,41 @@
 # ============================
 import argparse
 import ast
+import importlib
+import subprocess
+import sys
 from pathlib import Path
+
+
+def ensure_packages():
+    """[04] 필요한 pip 패키지가 없으면 자동으로 설치한다 (import 이름 → pip 이름)."""
+    need = {"cv2": "opencv-python", "numpy": "numpy", "onnxruntime": "onnxruntime"}
+    missing = []
+    for mod, pkg in need.items():
+        try:
+            importlib.import_module(mod)
+        except ImportError:
+            missing.append(pkg)
+    if not missing:
+        return
+    print(f"[설치] 없는 패키지: {', '.join(missing)} → pip 로 설치합니다...")
+    cmd = [sys.executable, "-m", "pip", "install", "--no-cache-dir", "--prefer-binary", *missing]
+    if subprocess.call(cmd) != 0:
+        # 라즈베리파이 OS(Bookworm) 의 시스템 Python 은 외부 설치를 막으므로 한 번 더 시도
+        if subprocess.call(cmd + ["--break-system-packages"]) != 0:
+            sys.exit(f"[오류] 설치 실패. 직접 실행하세요: pip install {' '.join(missing)}")
+    importlib.invalidate_caches()
+    print("[설치] 완료")
+
+
+ensure_packages()
 
 import cv2
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_MODEL = HERE / "models" / "best.onnx"
-DICE_COLOR = (0, 255, 255)        # 박스 색 (노랑, BGR)
+DICE_COLOR = (0, 0, 255)          # 박스 색 (빨강, BGR)
 
 
 class OnnxDetector:
@@ -115,15 +142,21 @@ class OnnxDetector:
 
 def draw_dice(img, dets, ms):
     """[05] 검출 결과를 카메라 화면에 그리기."""
+    font = cv2.FONT_HERSHEY_SIMPLEX
     for name, conf, (x1, y1, x2, y2) in dets:
         p1, p2 = (int(x1), int(y1)), (int(x2), int(y2))
-        cv2.rectangle(img, p1, p2, DICE_COLOR, 2)
-        cv2.putText(img, f"{conf:.2f}", (p1[0], max(10, p1[1] - 3)),       # 작게 + 굵게
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.35, DICE_COLOR, 2, cv2.LINE_AA)
-    text = f"Dice {len(dets)}  {ms:.0f}ms"                                # 오른쪽 위
-    (tw, _), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.35, 2)
-    cv2.putText(img, text, (img.shape[1] - tw - 8, 14),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.35, DICE_COLOR, 2, cv2.LINE_AA)
+        cv2.rectangle(img, p1, p2, DICE_COLOR, 3)                          # 굵은 빨간 박스
+        label = f"{name.upper()} {conf * 100:.0f}%"                        # 예: DICE 87%
+        (tw, th), base = cv2.getTextSize(label, font, 0.5, 2)
+        ty = p1[1] - 4 if p1[1] - th - 8 >= 0 else p1[1] + th + 6          # 위에 공간 없으면 박스 안쪽
+        cv2.rectangle(img, (p1[0] - 1, ty - th - 4), (p1[0] + tw + 6, ty + base), DICE_COLOR, -1)
+        cv2.putText(img, label, (p1[0] + 3, ty), font, 0.5, (255, 255, 255), 2, cv2.LINE_AA)
+    if dets:                                                               # 오른쪽 위: 찾은 개수
+        text = f"FOUND: {dets[0][0].upper()} x{len(dets)}  {ms:.0f}ms"
+        (tw, th), _ = cv2.getTextSize(text, font, 0.5, 2)
+        x = img.shape[1] - tw - 10
+        cv2.rectangle(img, (x - 4, 4), (img.shape[1] - 4, 10 + th), DICE_COLOR, -1)
+        cv2.putText(img, text, (x, 8 + th), font, 0.5, (255, 255, 255), 2, cv2.LINE_AA)
 
 
 class SettingsPanel:
@@ -247,8 +280,8 @@ USE_BEEP = True
 BEEP_ON_START = True
 BEEP_ON_TURN = False
 
-# 모터 사용
-mouse_use = True
+# 모터 사용 (처음엔 정지 상태 → SPACE 를 누르면 출발, 다시 누르면 정지)
+mouse_use = False
 
 # 상태 변수
 led_state = False  # LED 상태
@@ -897,7 +930,7 @@ def car_right(speed_left, speed_right):
 
 def set_led_effect(mode):
     """LED 효과 설정"""
-    if not USE_LED_EFFECTS:
+    if not USE_LED_EFFECTS or not led_state:      # L 키로 끈 상태면 켜지 않음
         return
     bot.Ctrl_WQ2812_ALL(1, mode)
 
@@ -1280,6 +1313,7 @@ dice_last_seen = 0.0           # [05] 마지막으로 주사위를 본 시각
 dice_waiting = False           # [05] 주사위가 사라져서 출발을 기다리는 중인지
 start_time = time.time()
 led_state = LED_ON_START
+bot.Ctrl_WQ2812_ALL(1 if led_state else 0, 2)   # 시작 시 LED BAR 상태를 led_state 와 맞춤
 beep_state = False
 paused = False
 show_help = False
@@ -1332,9 +1366,10 @@ try:
                 if dice_dets and not dice_stop:
                     dice_stop = True
                     car_stop()
-                    bot.Ctrl_BEEP_Switch(1)            # 삐익~
-                    time.sleep(ARGS.beep)
-                    bot.Ctrl_BEEP_Switch(0)
+                    if mouse_use:                      # 모터가 켜져 있을 때만 삐익~
+                        bot.Ctrl_BEEP_Switch(1)
+                        time.sleep(ARGS.beep)
+                        bot.Ctrl_BEEP_Switch(0)
                     print(">>> Dice: STOP")
                 if dice_dets:
                     dice_last_seen = time.time()       # 마지막으로 주사위를 본 시각

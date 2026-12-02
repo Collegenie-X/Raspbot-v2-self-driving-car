@@ -1,6 +1,6 @@
 {
-  "trained_at": "2026-12-01T19:06:00",
-  "duration_min": 0.3,
+  "trained_at": "2026-12-02T21:24:03",
+  "duration_min": 0.9,
   "run_dir": "/Users/kimjongphil/Documents/GitHub/Raspbot-v2-self-driving-car/05_yolo11_pipeline/raspbot/runs/train/raspbot_dice",
   "base_model": "yolo11n.pt",
   "device": "cpu",
@@ -14,19 +14,19 @@
   },
   "results": {
     "best": {
-      "epoch": 9,
-      "precision": 0.26475,
+      "epoch": 11,
+      "precision": 0.34188,
       "recall": 1.0,
-      "mAP50": 0.66667,
-      "mAP50-95": 0.2505
+      "mAP50": 0.99315,
+      "mAP50-95": 0.72022
     },
     "last": {
-      "epoch": 24,
-      "precision": 0.11037,
+      "epoch": 26,
+      "precision": 0.84212,
       "recall": 1.0,
-      "mAP50": 0.11111,
-      "mAP50-95": 0.05945
+      "mAP50": 0.97407,
+      "mAP50-95": 0.69379
     },
-    "epochs_run": 24
+    "epochs_run": 26
   }
 }

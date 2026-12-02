@@ -66,11 +66,12 @@ def find_drive_src() -> Path:
                      f"        DRIVE_SRC=/경로/03_self_driving/{DRIVE_NAME} python3 05_drive_onnx.py")
 
 
-def run_drive(on_key=None, on_dashboard=None):
+def run_drive(on_key=None, on_dashboard=None, no_motor=False):
     """자율주행 소스를 실행한다.
 
     on_key(key, g)          : 키 하나를 먼저 받아 처리. True 를 돌려주면 원래 키 처리는 건너뜀.
     on_dashboard(views, g)  : 대시보드를 그리기 직전 호출. views["frame"] 에 그림을 덧그릴 수 있음.
+    no_motor=True           : 모터를 절대 돌리지 않음 (카메라 화면만 사용, SPACE 로도 켤 수 없음).
     g 는 자율주행 소스의 전역 변수 dict (g["cap"].last_frame, g["mouse_use"], g["paused"], g["bot"] ...)
     """
     DRIVE_SRC = find_drive_src()
@@ -86,6 +87,15 @@ def run_drive(on_key=None, on_dashboard=None):
 
     # ② 끼워 넣기
     g["cap"] = RememberingCamera(g["cap"])
+
+    if no_motor:
+        g["mouse_use"] = False                    # 시작부터 MOTOR OFF
+        bot = g.get("bot")
+        if bot is not None and hasattr(bot, "Ctrl_Muto"):
+            real_muto = bot.Ctrl_Muto
+            bot.Ctrl_Muto = lambda motor_id, _speed: real_muto(motor_id, 0)   # 어떤 명령이 와도 속도 0
+            for i in range(4):
+                real_muto(i, 0)
 
     if on_key:
         original_key = g["handle_keyboard_input"]

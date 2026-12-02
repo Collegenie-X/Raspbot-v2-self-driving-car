@@ -101,6 +101,251 @@ python -c "import ultralytics, cv2, onnxruntime; print('OK', ultralytics.__versi
 
 `drive_hooks.py` 는 01·04 가 함께 쓰는 도우미로, **`03_self_driving/2_autoplot___rgb_filter.py` 를 수정 없이 실행**하면서 C 저장 / YOLO 표시만 끼워 넣습니다.
 
+## 📐 YOLO11 한눈에 보기 — 어떻게 만들고, 어떻게 동작하나
+
+### 1) 전체 제작 흐름 (라즈봇 ↔ PC 왕복)
+
+```mermaid
+flowchart LR
+    subgraph PI1["🚗 라즈봇 · 01"]
+        A["카메라 320×240<br/>(모터 OFF)"] --> B["SPACE/C 저장<br/>data/raw/*.jpg<br/>+ capture_log.csv"]
+    end
+    subgraph PC["💻 PC · 02 → 03"]
+        C["02 라벨링<br/>박스 그리기 → .txt"] --> D["분할<br/>train / val / test"]
+        D --> E["학습<br/>yolo11n.pt 에서 출발<br/>(전이학습)"]
+        E --> F["검증·테스트<br/>mAP · P · R 기준 통과?"]
+        F -- "미달" --> X["사진 보강"]
+        F -- "통과" --> G["변환<br/>best.pt → best.onnx / ncnn<br/>→ zip"]
+    end
+    subgraph PI2["🚗 라즈봇 · 04"]
+        H["models/best.onnx"] --> I["자율주행 + 검출<br/>보이면 정지"]
+    end
+    B -- scp --> C
+    G -- 복사 --> H
+    X -. 다시 수집 .-> A
+    I -. "잘 안 잡힘" .-> A
+```
+
+### 2) 라벨 한 줄의 의미 (YOLO 형식)
+
+라벨 파일 `20261201-1201-22.txt` 의 한 줄 = 박스 하나. 숫자는 모두 **사진 크기로 나눈 0~1 값**입니다.
+
+```mermaid
+flowchart LR
+    L["0  0.512  0.430  0.180  0.240"] --> L0["0 = 클래스 번호<br/>(config.yaml classes 의 순서 → dice)"]
+    L --> L1["0.512, 0.430 = 박스 중심 x, y"]
+    L --> L2["0.180, 0.240 = 박스 너비 w, 높이 h"]
+```
+
+> 주사위가 없는 배경 사진은 **빈 .txt** 가 정답입니다. ("여긴 아무것도 없다"를 배우는 사진)
+
+### 3) 학습(03)이 안에서 하는 일
+
+```mermaid
+flowchart TD
+    S["사진 + 라벨 (train)"] --> AUG["증강<br/>mosaic 4장 합치기 · 좌우반전 · 색/밝기 흔들기"]
+    AUG --> M["YOLO11n 모델<br/>예측 박스 · 점수"]
+    M --> LOSS["손실 계산<br/>① 박스 위치 오차 (CIoU/DFL)<br/>② 클래스 점수 오차 (BCE)"]
+    LOSS --> UPD["가중치 조금 수정<br/>(역전파)"]
+    UPD --> M
+    UPD -->|"1 epoch 끝"| VAL["val 로 mAP 측정"]
+    VAL -->|"최고 기록 갱신"| BEST["best.pt 저장"]
+    VAL -->|"15 epoch 동안 개선 없음<br/>(patience)"| STOP["조기 종료"]
+```
+
+| 설정 (`config.yaml`) | 값 | 의미 |
+|---|---|---|
+| `imgsz` | 320 | 라즈봇 카메라 크기에 맞춤 → 학습·추론 조건 일치 |
+| `epochs` / `patience` | 최대 반복 / 15 | 좋아지지 않으면 일찍 멈춤 |
+| `mosaic`, `fliplr` | 1.0, 0.5 | 사진이 적어도 다양하게 보이도록 |
+| 검증 기준 | mAP50 ≥ 0.70, P·R ≥ 0.70 | 미달이면 01 로 돌아가 사진 보강 |
+
+### 4) "한 번만 본다(You Only Look Once)" — 모델 내부 구조
+
+```mermaid
+flowchart LR
+    IN["입력<br/>1×3×320×320"] --> BB["Backbone<br/>특징 뽑기<br/>(선·모서리 → 점 무늬 → 주사위 모양)"]
+    BB --> NK["Neck<br/>큰/작은 특징 섞기"]
+    NK --> P3["40×40 격자<br/>작은 물체 담당"]
+    NK --> P4["20×20 격자<br/>중간 물체"]
+    NK --> P5["10×10 격자<br/>큰 물체"]
+    P3 & P4 & P5 --> OUT["출력 1×(4+클래스수)×2100<br/>dice 1개면 1×5×2100"]
+```
+
+- 사진을 격자로 나누고, **각 칸이 동시에** "내 근처에 물체가 있나? 박스는 어디?"를 답합니다 → 1600+400+100 = **2100개 후보**.
+- 후보 하나 = `[cx, cy, w, h, 클래스별 점수…]`. 한 번의 계산(1 forward)으로 전부 나오므로 빠릅니다.
+- YOLO11 은 앵커(미리 정한 박스 틀)가 없는 방식이라 각 칸이 박스 크기를 직접 예측합니다.
+
+### 5) 라즈봇(04)에서 한 프레임이 처리되는 순서
+
+`04_drive_onnx.py` 의 `OnnxDetector.predict()` 가 그대로 이 순서입니다.
+
+```mermaid
+sequenceDiagram
+    participant CAM as 카메라
+    participant PRE as ① 레터박스 ② blob
+    participant ORT as ③ onnxruntime
+    participant POST as ④ 점수 필터 ⑤ NMS
+    participant DRV as 주행 판단
+    CAM->>PRE: BGR 320×240
+    PRE->>PRE: 비율 유지 리사이즈 + 회색(114) 여백 → 320×320
+    PRE->>PRE: BGR→RGB, HWC→CHW, ÷255
+    PRE->>ORT: 1×3×320×320 float32
+    ORT->>POST: 2100개 후보 (5×2100 → 전치)
+    POST->>POST: 점수 ≥ conf(0.5) 만 남김
+    POST->>POST: 여백·배율 되돌려 원본 좌표로
+    POST->>POST: 겹침 IoU > 0.5 인 중복 박스 제거
+    POST->>DRV: [("dice", 0.87, [x1,y1,x2,y2]), ...]
+    DRV->>DRV: 검출 있음 → 정지 / 없음 → 차선 주행
+```
+
+### 6) NMS 가 왜 필요한가
+
+```mermaid
+flowchart LR
+    R["같은 주사위에<br/>후보 박스 5개<br/>0.91 · 0.88 · 0.80 · 0.62 · 0.55"] --> N1["점수 1등(0.91) 채택"]
+    N1 --> N2["0.91 과 IoU>0.5 겹치는 박스 삭제"]
+    N2 --> N3["남은 게 있으면 반복"]
+    N3 --> RES["최종 박스 1개"]
+```
+
+### 7) 조정 손잡이 정리
+
+| 증상 | 먼저 볼 것 | 손잡이 |
+|---|---|---|
+| 주사위가 있는데 못 잡음 | 점수가 낮게 나옴 | `--conf 0.3` → 그래도 안 되면 비슷한 조명/각도 사진 보강 |
+| 없는데 잡음 (오검출) | 배경 오인 | `--conf` 올리기, **배경 사진(빈 라벨)** 추가 |
+| 박스가 여러 개 겹침 | NMS | `iou` 낮추기 |
+| 화면이 끊김 | 추론 시간(ms) | `--every 2` (2프레임마다 검출), ncnn 사용 |
+
+### 8) 알고리즘 상세 ① — 레터박스 계산 (좌표를 어떻게 되돌리나)
+
+카메라 320×240 을 모델 입력 320×320 에 **찌그러뜨리지 않고** 넣는 방법입니다.
+
+```mermaid
+flowchart TD
+    A["원본 w=320, h=240"] --> B["배율 r = min(320/240, 320/320) = 1.0"]
+    B --> C["새 크기 nw=320, nh=240"]
+    C --> D["여백 px=(320-320)/2=0, py=(320-240)/2=40"]
+    D --> E["위·아래 40px 회색(114) 채움 → 320×320"]
+    E --> F["모델 출력 좌표 (cx, cy, w, h) 는 320×320 기준"]
+    F --> G["원본 좌표 x = (cx - w/2 - px) / r<br/>y = (cy - h/2 - py) / r"]
+```
+
+```text
+알고리즘 LETTERBOX(frame, S=320)
+  r  ← min(S/h, S/w)                # 긴 쪽이 S 에 맞도록
+  nw, nh ← round(w·r), round(h·r)
+  px, py ← (S-nw)/2, (S-nh)/2       # 남는 칸의 절반씩
+  img ← resize(frame, nw×nh) 후 사방에 px/py 만큼 (114,114,114) 패딩
+  return img, r, px, py             # 나중에 좌표 복원에 사용
+```
+
+> 💡 **왜 회색 114?** 학습 때 ultralytics 가 같은 값으로 채웠기 때문입니다. 학습과 추론의 전처리가 다르면 성능이 떨어집니다.
+
+### 9) 알고리즘 상세 ② — IoU (얼마나 겹치나)
+
+```mermaid
+flowchart LR
+    A["박스 A"] --> I["교집합 넓이<br/>(겹친 부분)"]
+    B["박스 B"] --> I
+    A --> U["합집합 넓이<br/>= A + B − 교집합"]
+    B --> U
+    I --> R["IoU = 교집합 ÷ 합집합<br/>0 = 안 겹침, 1 = 완전 일치"]
+    U --> R
+```
+
+```text
+알고리즘 IOU(A, B)
+  xx1 ← max(A.x1, B.x1);  yy1 ← max(A.y1, B.y1)
+  xx2 ← min(A.x2, B.x2);  yy2 ← min(A.y2, B.y2)
+  inter ← max(0, xx2-xx1) · max(0, yy2-yy1)
+  return inter / (area(A) + area(B) − inter)
+```
+
+IoU 는 세 곳에서 쓰입니다: **NMS(중복 제거)**, **학습 손실(박스 위치)**, **mAP 채점(정답과 몇 % 겹쳐야 맞춘 걸로 볼지)**.
+
+### 10) 알고리즘 상세 ③ — NMS 의사코드
+
+```text
+알고리즘 NMS(boxes, scores, iou_th=0.5)
+  order ← scores 를 큰 순서로 정렬한 인덱스
+  keep ← []
+  while order 가 비어 있지 않음:
+      i ← order[0]                      # 현재 1등
+      keep.append(i)
+      rest ← order[1:]
+      order ← { j ∈ rest | IOU(i, j) ≤ iou_th }   # 1등과 많이 겹치는 것은 버림
+  return keep
+```
+
+```mermaid
+stateDiagram-v2
+    [*] --> 정렬: 점수 내림차순
+    정렬 --> 선택: 1등 박스 keep
+    선택 --> 제거: 1등과 IoU>0.5 박스 삭제
+    제거 --> 선택: 남은 후보 있음
+    제거 --> [*]: 후보 없음
+```
+
+### 11) 알고리즘 상세 ④ — 학습 루프 의사코드
+
+```text
+알고리즘 TRAIN(model=yolo11n.pt, data, epochs=100, patience=15)
+  best_map ← 0; 개선없음 ← 0
+  for epoch = 1 .. epochs:
+      if epoch > epochs − close_mosaic: mosaic 끔      # 마지막엔 실제 사진처럼
+      for batch(16장) in train:
+          imgs ← 증강(batch)                          # mosaic, 좌우반전, HSV
+          pred ← model(imgs)                          # 2100 후보 × 16장
+          정답배정 ← TaskAlignedAssigner(pred, 라벨)  # 어떤 후보가 어떤 정답을 맡을지
+          loss ← 박스손실(CIoU+DFL) + 클래스손실(BCE)
+          loss.backward(); optimizer.step()           # 가중치 조금 수정
+      map ← 평가(model, val)
+      if map > best_map: best_map ← map; best.pt 저장; 개선없음 ← 0
+      else: 개선없음 += 1
+      if 개선없음 ≥ patience: break                   # 조기 종료
+  return best.pt
+```
+
+### 12) 채점 지표 쉽게 이해하기
+
+```mermaid
+flowchart TD
+    P["모델 예측 박스"] --> Q{"정답 박스와<br/>IoU ≥ 0.5 ?"}
+    Q -- 예 --> TP["TP 맞춤"]
+    Q -- 아니오 --> FP["FP 헛검출"]
+    GT["정답인데 예측 없음"] --> FN["FN 놓침"]
+    TP & FP --> PR["Precision = TP/(TP+FP)<br/>잡은 것 중 진짜 비율"]
+    TP & FN --> RC["Recall = TP/(TP+FN)<br/>진짜 중 잡은 비율"]
+    PR & RC --> AP["conf 를 0→1 바꾸며 P-R 곡선 → 아래 넓이 = AP"]
+    AP --> M50["mAP50: IoU 0.5 기준 평균"]
+    AP --> M95["mAP50-95: IoU 0.5~0.95 10단계 평균 (더 엄격)"]
+```
+
+| 지표 | 낮으면 의미 | 대처 |
+|---|---|---|
+| Precision ↓ | 없는 걸 자꾸 잡음 | 배경 사진 추가, conf ↑ |
+| Recall ↓ | 있는 걸 놓침 | 다양한 각도/거리 사진 추가, conf ↓ |
+| mAP50-95 ↓ (mAP50 은 괜찮음) | 박스 위치가 대충 | 라벨 박스를 물체에 딱 맞게 다시 그리기 |
+
+### 13) 전체 단계 요약 (단계도)
+
+```mermaid
+flowchart TD
+    S1["① 수집<br/>01_collect_drive.py<br/>50~100장 + 배경 10~20%"] --> S2["② 라벨링<br/>02_label.py<br/>클래스 cx cy w h"]
+    S2 --> S3["③ 분할<br/>train/val/test<br/>같은 영상 프레임은 같은 쪽"]
+    S3 --> S4["④ 학습<br/>yolo11n 전이학습"]
+    S4 --> S5{"⑤ 검증<br/>mAP50 ≥ 0.70?"}
+    S5 -- 아니오 --> S1
+    S5 -- 예 --> S6["⑥ 변환<br/>onnx / ncnn"]
+    S6 --> S7["⑦ 배포<br/>라즈봇 models/"]
+    S7 --> S8["⑧ 주행 테스트<br/>04_drive_onnx.py"]
+    S8 --> S9{"현장에서<br/>잘 잡히나?"}
+    S9 -- 아니오 --> S1
+    S9 -- 예 --> DONE["완료 → 클래스 추가(멀티 클래스)"]
+```
+
 ## 왜 실제 자율주행 소스로 찍고 테스트하나?
 
 YOLO 는 **학습 사진과 비슷한 사진**에서 가장 잘 동작합니다. 수집과 테스트가 같은 코드를 쓰면 아래가 자동으로 같아집니다.
@@ -177,7 +422,7 @@ python3 04_drive_onnx.py --conf 0.3 --every 2
 ```
 
 키: SPACE 모터 ON/OFF, P 일시정지, S 스냅샷, L LED, B 부저, ESC 종료.
-(ultralytics 로 ncnn 까지 쓰는 버전은 `05_drive_yolo_test.py`)
+(5차시 미션 주행: `05_day5_basic.py` — 단일 루프, `06_day5_thread.py` — 스레드 버전, 공통 부품 `day5_common.py`)
 잘 안 잡히면 `--conf 0.3` → 01 로 돌아가 사진 보강 → 02 → 03 반복.
 
 

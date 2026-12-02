@@ -9,6 +9,16 @@
   를 이 파일 하나에 합쳤습니다. 다른 폴더(03_self_driving, drive_hooks.py)가 없어도 실행됩니다.
   카메라 설정·서보 각도·주행 로직은 원본과 똑같습니다 (수집 때와 같은 조건 → YOLO 성능 유지).
   추가된 부분은 코드에서 '[05]' 로 검색하면 찾을 수 있습니다.
+  주행 버그 수정은 '[FIX-번호]' 로 검색하세요.
+    FIX-1 히스토그램 비율 정규화 (행 수 누락 → center 20% 규칙이 동작 안 함)
+    FIX-2 정면 벽(좌우 비슷 + 중앙 막힘)에서 직진하던 문제 → 회피 방향 고정
+    FIX-3 좌우 떨림(지그재그) → 회전 유지(hysteresis)
+    FIX-4 막다른 길에서 매 프레임 랜덤 → 한 번 정한 방향 유지
+    FIX-5 time.sleep 부저 → 논블로킹 (정지 판단·화면이 멈추지 않음)
+    FIX-6 LED 를 매 프레임 I2C 전송 → 바뀔 때만
+    FIX-7 매 프레임 print → 10프레임마다
+    FIX-8 카메라 버퍼 1 (지연 감소)
+    FIX-9 프레임 1회 실패로 종료 → 정지 후 재시도
 
 준비 (라즈봇, 한 번만):
   pip install --no-cache-dir onnxruntime numpy
@@ -322,6 +332,7 @@ def initialize_camera(width=320, height=240):
         cap.set(cv2.CAP_PROP_CONTRAST, DEFAULT_CONTRAST)
         cap.set(cv2.CAP_PROP_SATURATION, 50)
         cap.set(cv2.CAP_PROP_EXPOSURE, 100)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)   # [FIX-8] 오래된 프레임이 쌓이지 않게 (지연 감소)
 
         ret, frame = cap.read()
         if not ret or frame is None:
@@ -411,7 +422,7 @@ SETTINGS_ITEMS = [
     ("b_weight", "RGB Filter  B weight", DEFAULT_B_WEIGHT, 100),
     "Decision thresholds",
     ("direction_threshold", "Turn if L-R diff >", DEFAULT_DIRECTION_THRESHOLD, 500000),
-    ("up_threshold", "Dead End if avg <", DEFAULT_UP_THRESHOLD, 500000),
+    ("up_threshold", "Wall if L/R avg >", DEFAULT_UP_THRESHOLD, 500000),   # [FIX-2] 의미 수정
     "Motor speed",
     ("motor_up_speed", "Speed Fast(straight)", DEFAULT_SPEED_UP, 255),
     ("motor_down_speed", "Speed Slow(turn)", DEFAULT_SPEED_DOWN, 255),
@@ -662,11 +673,11 @@ def visualize_direction_on_frame(
     )
 
     # 비율 표시 (작을수록 주행 가능)
-    height_in_frame = binary_frame.shape[0]
-    max_possible = height_in_frame * 255
-    left_ratio = left_sum / (max_possible / 3)
-    center_ratio = center_sum / (max_possible / 3)
-    right_ratio = right_sum / (max_possible / 3)
+    # [FIX-1] 1/3 영역의 최대값 = (폭/3) * 높이 * 255
+    max_third = max(1.0, (w / 3) * binary_frame.shape[0] * 255)
+    left_ratio = left_sum / max_third
+    center_ratio = center_sum / max_third
+    right_ratio = right_sum / max_third
 
     ratio_text = (
         f"Ratio(Low=OK) - L:{left_ratio:.2f} C:{center_ratio:.2f} R:{right_ratio:.2f}"
@@ -928,16 +939,24 @@ def car_right(speed_left, speed_right):
     set_motor_speeds(speed_left, speed_left, -speed_right, -speed_right)
 
 
+_last_led_mode = None
+
+
 def set_led_effect(mode):
-    """LED 효과 설정"""
+    """LED 효과 설정 — [FIX-6] 바뀔 때만 I2C 전송 (매 프레임 전송하면 루프가 느려짐)"""
+    global _last_led_mode
     if not USE_LED_EFFECTS or not led_state:      # L 키로 끈 상태면 켜지 않음
+        _last_led_mode = None
         return
+    if mode == _last_led_mode:
+        return
+    _last_led_mode = mode
     bot.Ctrl_WQ2812_ALL(1, mode)
 
 
 def log_car_action(action_name, speed=None):
-    """차량 동작 로그 출력"""
-    if not DEBUG_MODE:
+    """차량 동작 로그 출력 — [FIX-7] 10프레임에 한 번만 (print 가 루프를 느리게 함)"""
+    if not DEBUG_MODE or frame_count % 10:
         return
     if speed:
         print(f"{action_name} - Speed: {speed}")
@@ -994,176 +1013,116 @@ print("  STEP 8: Defining Direction Decision Functions")
 print("=" * 50)
 
 
-def analyze_histogram(histogram):
+def analyze_histogram(histogram, rows=240):
     """
     히스토그램 3등분 분석
 
-    분할 방식:
-    - LEFT:   0% ~ 33% (왼쪽 1/3)
-    - CENTER: 33% ~ 66% (중앙 1/3)
-    - RIGHT:  66% ~ 100% (오른쪽 1/3)
-
-    이진화 값 (도로선 감지):
-    - 검정색 도로 = 0 (주행 가능 영역)
-    - 빨간색/회색 도로선 = 255 (경계/막힘)
-
-    히스토그램 합산 해석:
-    - 합이 작을수록 = 검정 도로가 많음 = 주행 가능 영역
-    - 합이 클수록 = 도로선이 많음 = 경계/막힘
-
-    반비례 관계:
-    - ratio가 낮을수록 = 주행 가능
-    - ratio가 높을수록 = 막힘
+    [FIX-1] 비율 정규화 버그 수정
+      histogram 은 '열마다 행(rows)개 픽셀의 합' 이므로 한 열의 최대값은 rows*255 이다.
+      기존 코드는 cols*255 로만 나눠서 ratio 가 0~240 까지 나왔고,
+      'center_ratio < 0.2 (20%)' 조건이 사실상 '중앙에 선이 거의 0' 일 때만 참이었다.
+      → 이제 ratio 는 진짜 '선 픽셀 비율(0~1)' 이다.
     """
     length = len(histogram)
-
-    # 3등분 경계
     left_end = length // 3
     right_start = 2 * length // 3
 
-    # 각 영역의 히스토그램 합계
     left_sum = int(np.sum(histogram[:left_end]))
     center_sum = int(np.sum(histogram[left_end:right_start]))
     right_sum = int(np.sum(histogram[right_start:]))
 
-    # 정규화 (0~1 범위로 변환하여 비율 계산)
-    left_ratio = left_sum / (left_end * 255) if left_end > 0 else 0
-    center_ratio = (
-        center_sum / ((right_start - left_end) * 255)
-        if (right_start - left_end) > 0
-        else 0
-    )
-    right_ratio = (
-        right_sum / ((length - right_start) * 255) if (length - right_start) > 0 else 0
-    )
+    full = rows * 255.0
+    left_ratio = left_sum / (left_end * full) if left_end > 0 else 0
+    center_ratio = center_sum / ((right_start - left_end) * full) if right_start > left_end else 0
+    right_ratio = right_sum / ((length - right_start) * full) if length > right_start else 0
 
     return left_sum, center_sum, right_sum, left_ratio, center_ratio, right_ratio
 
 
+# [FIX-3/4] 방향 결정 상태 (프레임 사이에 기억)
+TURN_HOLD_FRAMES = 4         # 회전을 시작하면 최소 이 프레임 수만큼 유지 (좌우 떨림 방지)
+WALL_HOLD_SEC = 0.8          # 정면 벽 회피 방향을 고정하는 시간 (매 프레임 랜덤 → 지그재그 방지)
+_dir_state = {"last": "UP", "hold": 0, "wall_dir": None, "wall_until": 0.0}
+
+
+def _beep_async(duration):
+    """[FIX-5] 부저를 켜고 끌 시각만 기록 (time.sleep 으로 주행 루프를 멈추지 않음)."""
+    global beep_off_at
+    if not USE_BEEP:
+        return
+    bot.Ctrl_BEEP_Switch(1)
+    beep_off_at = time.time() + duration
 
 
 def decide_direction(
-    histogram, direction_threshold, up_threshold, detect_value, roi_top_y, roi_bottom_y
+    histogram, direction_threshold, up_threshold, detect_value, roi_top_y, roi_bottom_y,
+    rows=240, verbose=False,
 ):
     """
-    히스토그램 기반 방향 결정 (3등분 분석 - RGB 필터링 버전)
-
-    처리 단계 (우선순위 순):
-    1. 히스토그램 3등분 분석 (LEFT, CENTER, RIGHT)
-    2. 좌우 차이 체크 (최우선) - abs(right - left) > direction_threshold → 회전
-    3. 중앙 윤곽선 체크 - center_ratio < CENTER_CLEAR_THRESHOLD → 직진
-    4. 막다른 골목 감지 - (left + right) / 2 < up_threshold → 랜덤 선택
-    5. 기본 동작 - 직진
-
-    임계값 설명:
-    - direction_threshold: 좌우 차이 임계값 (최우선)
-      abs(right - left) > threshold → 회전 필요
-      
-    - CENTER_CLEAR_THRESHOLD: 0.2 (20%)
-      center_ratio < 0.2 → 중앙에 윤곽선 적음 → 직진 가능
-      
-    - up_threshold: 막다른 골목 감지 임계값
-      (left + right) / 2 < threshold → 막다른 골목
-
-    로직 (도로선 감지 모드):
-    - 합이 작음 = 검정 도로 많음 = 주행 가능 (도로선 적음)
-    - 합이 큼 = 도로선 많음 = 경계/막힘 (빨간색/회색선)
+    히스토그램 기반 방향 결정 (3등분 분석 - 버그 수정 버전)
 
     우선순위:
-    1. abs(right - left) > threshold → LEFT/RIGHT 회전 (최우선!) ⭐
-    2. center_ratio < 0.2 → 직진 (중앙 뚫림)
-    3. 좌우 평균 < up_threshold → 막다른 골목 → 랜덤 선택
-    4. 기본 → 직진
-
-    Returns:
-        tuple: (direction, left_sum, center_sum, right_sum) - 방향과 히스토그램 분석값
+      1. abs(R - L) > direction_threshold  → 선이 적은 쪽으로 회전
+      2. center_ratio < CENTER_CLEAR_THRESHOLD → 직진 (중앙이 뚫림)
+      3. [FIX-2] 중앙이 막혔는데 좌우 차이가 작음 = '정면 벽'
+           - (L+R)/2 > up_threshold : 양옆도 막힘 → 벽 회피 방향을 WALL_HOLD_SEC 동안 고정
+           - 아니면 선이 조금이라도 적은 쪽
+         (기존: avg < threshold 일 때만 랜덤, 정면이 꽉 막혀 avg 가 크면 '직진' → 벽에 돌진)
+      4. [FIX-3] 회전 유지(hysteresis): 회전 시작 후 TURN_HOLD_FRAMES 동안은
+         중앙이 뚫리기 전까지 같은 방향 유지
     """
-    # 1. 히스토그램 3등분 분석
+    st = _dir_state
+    now = time.time()
     left_sum, center_sum, right_sum, left_ratio, center_ratio, right_ratio = (
-        analyze_histogram(histogram)
+        analyze_histogram(histogram, rows)
     )
 
-    if DEBUG_MODE:
-        print(f"Histogram Analysis (Road Line Detection):")
-        print(
-            f"  LEFT:   {left_sum:7d} (ratio: {left_ratio:.3f}) - Lower = More drivable"
-        )
-        print(
-            f"  CENTER: {center_sum:7d} (ratio: {center_ratio:.3f}) - Lower = More drivable"
-        )
-        print(
-            f"  RIGHT:  {right_sum:7d} (ratio: {right_ratio:.3f}) - Lower = More drivable"
-        )
-        print(
-            f"  L-R Diff: {right_sum - left_sum:7d} | Threshold: {direction_threshold}"
-        )
+    if verbose:
+        print(f"Hist L:{left_sum:7d}({left_ratio:.2f}) C:{center_sum:7d}({center_ratio:.2f}) "
+              f"R:{right_sum:7d}({right_ratio:.2f}) | L-R thr {direction_threshold}")
 
-    # 2. 좌우 차이 체크 (최우선)
-    # right_sum이 크면 = 오른쪽에 도로선 많음 = 왼쪽으로 회전
-    # left_sum이 크면 = 왼쪽에 도로선 많음 = 오른쪽으로 회전
-    if abs(right_sum - left_sum) > direction_threshold:
-        if right_sum > left_sum:
-            # 오른쪽에 도로선이 많음 = 왼쪽이 더 주행 가능
-            direction = "LEFT"
-        else:
-            # 왼쪽에 도로선이 많음 = 오른쪽이 더 주행 가능
-            direction = "RIGHT"
-
-        if DEBUG_MODE:
-            print(f"Decision: Turn {direction} (less road lines on that side)")
-
+    def result(direction, why):
+        if direction != "UP" and direction != st["last"]:
+            st["hold"] = TURN_HOLD_FRAMES
+        st["last"] = direction
+        if verbose:
+            print(f"Decision: {direction} ({why})")
         return direction, left_sum, center_sum, right_sum
 
-    # 3. 중앙 윤곽선 체크
-    # center_ratio가 낮으면 = 중앙에 검정 도로 많음 = 윤곽선 없음 = 직진 가능
-    if center_ratio < CENTER_CLEAR_THRESHOLD:
-        if DEBUG_MODE:
-            print(
-                f"  Center is CLEAR (ratio: {center_ratio:.3f} < {CENTER_CLEAR_THRESHOLD})"
-            )
-            print("Decision: Go STRAIGHT (center has minimal road lines)")
+    center_clear = center_ratio < CENTER_CLEAR_THRESHOLD
 
-        return "UP", left_sum, center_sum, right_sum
+    # 0. 정면 벽 회피 중이면 중앙이 뚫릴 때까지 같은 방향 유지
+    if st["wall_dir"] and now < st["wall_until"] and not center_clear:
+        return result(st["wall_dir"], "wall escape (latched)")
+    if center_clear:
+        st["wall_dir"] = None
 
-    # 4. 막다른 골목 감지
-    # 조건: 좌우 영역의 평균 합이 up_threshold보다 작으면 막힘
-    # (좌우가 비슷하게 막혀있고 전체적으로 도로선이 적음 = 막다른 골목)
+    # 1. 좌우 차이 (최우선)
+    if abs(right_sum - left_sum) > direction_threshold:
+        return result("LEFT" if right_sum > left_sum else "RIGHT", "less lines on that side")
+
+    # 회전 유지 (좌우 차이가 임계값 근처에서 오르내릴 때 떨림 방지)
+    if st["hold"] > 0 and st["last"] in ("LEFT", "RIGHT") and not center_clear:
+        st["hold"] -= 1
+        return result(st["last"], f"turn hold {st['hold']}")
+    st["hold"] = 0
+
+    # 2. 중앙 뚫림 → 직진
+    if center_clear:
+        return result("UP", "center clear")
+
+    # 3. 중앙 막힘 + 좌우 비슷 = 정면 벽
     left_right_avg = (left_sum + right_sum) // 2
-
-    if DEBUG_MODE:
-        print(f"  L-R Average: {left_right_avg:7d} | Up Threshold: {up_threshold}")
-
-    # up_threshold를 좌우 평균으로 비교 (낮으면 막힘)
-    if left_right_avg < up_threshold:
-        if DEBUG_MODE:
-            print("\n" + "=" * 60)
-            print("WARNING: Dead End Detected!")
-            print("=" * 60)
-            print(f"L-R Average: {left_right_avg} < Threshold: {up_threshold}")
-            print("Action: Random direction selection (no servo search)")
-
-        # Beep alarm for dead end (3 times: beep-beep-beep)
-        if USE_BEEP:
-            for _ in range(3):
-                bot.Ctrl_BEEP_Switch(1)
-                time.sleep(0.15)  # Beep
-                bot.Ctrl_BEEP_Switch(0)
-                time.sleep(0.1)  # Short pause
-
-        # Random direction selection (instead of rotate_servo_and_check_direction)
-        random_direction = random.choice(["LEFT", "RIGHT"])
-
-        if DEBUG_MODE:
-            print(f"Random Direction Selected: {random_direction}")
-            print("=" * 60 + "\n")
-
-        return random_direction, left_sum, center_sum, right_sum
-
-    # 5. 직진 (기본값)
-    if DEBUG_MODE:
-        print("Decision: Go straight (default)")
-
-    return "UP", left_sum, center_sum, right_sum
+    if left_right_avg > up_threshold or left_sum == right_sum:
+        if not st["wall_dir"]:
+            # 직전에 돌던 방향이 있으면 그대로(일관성), 없으면 랜덤 1회
+            st["wall_dir"] = st["last"] if st["last"] in ("LEFT", "RIGHT") else random.choice(["LEFT", "RIGHT"])
+            print(f"WARNING: wall ahead (C {center_ratio:.2f}, L-R avg {left_right_avg}) → {st['wall_dir']}")
+            if mouse_use:
+                _beep_async(0.15)
+        st["wall_until"] = now + WALL_HOLD_SEC
+        return result(st["wall_dir"], "wall ahead")
+    return result("LEFT" if left_sum < right_sum else "RIGHT", "center blocked, pick freer side")
 
 
 print("Direction decision functions defined successfully\n")
@@ -1311,6 +1270,8 @@ dice_dets, dice_ms = [], 0.0   # [05] 마지막 주사위 검출 결과 (사이 
 dice_stop = False              # [05] 주사위 때문에 멈춘 상태인지 (사라지면 자동 재개)
 dice_last_seen = 0.0           # [05] 마지막으로 주사위를 본 시각
 dice_waiting = False           # [05] 주사위가 사라져서 출발을 기다리는 중인지
+beep_off_at = 0.0              # [FIX-5] 부저를 끌 시각 (0 이면 꺼져 있음)
+read_fail = 0                  # [FIX-9] 연속 프레임 읽기 실패 횟수
 start_time = time.time()
 led_state = LED_ON_START
 bot.Ctrl_WQ2812_ALL(1 if led_state else 0, 2)   # 시작 시 LED BAR 상태를 led_state 와 맞춤
@@ -1351,8 +1312,20 @@ try:
         # 프레임 읽기
         ret, frame = cap.read()
         if not ret:
-            print("Cannot read frame from camera.")
-            break
+            # [FIX-9] 한 번 실패로 바로 종료하지 않음 (USB 순간 끊김) — 정지 후 재시도
+            read_fail += 1
+            car_stop()
+            if read_fail >= 30:
+                print("Cannot read frame from camera (30x). Exit.")
+                break
+            time.sleep(0.03)
+            continue
+        read_fail = 0
+
+        # [FIX-5] 논블로킹 부저 끄기
+        if beep_off_at and time.time() >= beep_off_at:
+            bot.Ctrl_BEEP_Switch(0)
+            beep_off_at = 0.0
 
         # ⭐ [05] 주사위 검출 (ROI 선이 그려지기 전 원본 프레임 사용, N 프레임마다)
         if frame_count % ARGS.every == 0:
@@ -1367,9 +1340,7 @@ try:
                     dice_stop = True
                     car_stop()
                     if mouse_use:                      # 모터가 켜져 있을 때만 삐익~
-                        bot.Ctrl_BEEP_Switch(1)
-                        time.sleep(ARGS.beep)
-                        bot.Ctrl_BEEP_Switch(0)
+                        _beep_async(ARGS.beep)         # [FIX-5] sleep 없이 (화면/키 입력 계속)
                     print(">>> Dice: STOP")
                 if dice_dets:
                     dice_last_seen = time.time()       # 마지막으로 주사위를 본 시각
@@ -1413,6 +1384,8 @@ try:
             params["detect_value"],
             params["roi_top_y"],
             params["roi_bottom_y"],
+            rows=processed_frame.shape[0],
+            verbose=DEBUG_MODE and frame_count % 10 == 0,   # [FIX-7]
         )
 
         # 방향 정보 시각화 (RGB 가중치 포함)

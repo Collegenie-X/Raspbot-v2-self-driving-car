@@ -99,9 +99,11 @@ python -c "import ultralytics, cv2, onnxruntime; print('OK', ultralytics.__versi
 | 03 | 💻 PC | `03_train_export.py` | 분할 → 학습 → 검증 → 테스트 → **onnx/ncnn 변환 → zip** | `export/dice_model_20261201-1530.zip` |
 | 04 | 🚗 라즈봇 | `04_drive_onnx.py` | best.onnx 로 자율주행 + dice 검출 (없는 pip 자동 설치) | 대시보드 |
 
-`drive_hooks.py` 는 01·04 가 함께 쓰는 도우미로, **`03_self_driving/2_autoplot___rgb_filter.py` 를 수정 없이 실행**하면서 C 저장 / YOLO 표시만 끼워 넣습니다.
+`drive_hooks.py` 는 01 이 쓰는 도우미로 (04 는 자율주행 코드를 파일 안에 합친 완결판), **`03_self_driving/2_autoplot___rgb_filter.py` 를 수정 없이 실행**하면서 C 저장 / YOLO 표시만 끼워 넣습니다.
 
 ## 📐 YOLO11 한눈에 보기 — 어떻게 만들고, 어떻게 동작하나
+
+> 📘 **더 깊게:** 파일별 단계도·순서도, 학습 원리, FSM, 트러블슈팅까지 담은 [YOLO11_끝판_가이드.md](YOLO11_끝판_가이드.md) (30개 Part · Mermaid 도식 약 100개)
 
 ### 1) 전체 제작 흐름 (라즈봇 ↔ PC 왕복)
 

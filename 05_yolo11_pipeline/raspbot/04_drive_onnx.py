@@ -844,10 +844,18 @@ def draw_status_bar(width, direction, params, fps, paused, show_help):
             motor_txt = f"GO {left:.1f}s"
     cv2.putText(bar, motor_txt, (70, 58), cv2.FONT_HERSHEY_SIMPLEX, 0.5, motor_col, 1, cv2.LINE_AA)
 
-    info = (f"FPS {fps:4.1f} | Speed {params['motor_up_speed']}/{params['motor_down_speed']}"
-            f" | LED {'ON' if led_state else 'OFF'} | RGB {params['r_weight']}/"
-            f"{params['g_weight']}/{params['b_weight']}")
-    cv2.putText(bar, info, (200, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (230, 230, 230), 1, cv2.LINE_AA)
+    # LED 바 표시: 실제 켜진 색의 막대 8칸 (꺼지면 어두운 칸)
+    lx = 200
+    cv2.putText(bar, "LED", (lx, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (230, 230, 230), 1, cv2.LINE_AA)
+    name, col = LED_COLORS.get(led_color, ("OFF", (70, 70, 70)))
+    for i in range(8):
+        x = lx + 34 + i * 11
+        cv2.rectangle(bar, (x, 16), (x + 8, 30), col, -1)
+    cv2.putText(bar, name if led_state else "OFF", (lx + 126, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.45,
+                col if led_state else (150, 150, 150), 1, cv2.LINE_AA)
+    info = (f"FPS {fps:4.1f} | Spd {params['motor_up_speed']}/{params['motor_down_speed']}"
+            f" | RGB {params['r_weight']}/{params['g_weight']}/{params['b_weight']}")
+    cv2.putText(bar, info, (lx + 190, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (230, 230, 230), 1, cv2.LINE_AA)
     cv2.putText(bar, "[ESC]Exit [SPACE]Motor [P]Pause [S]Snapshot [L]LED [B]Beep [H]Help",
                 (200, 55), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (150, 150, 150), 1, cv2.LINE_AA)
     return bar
@@ -861,7 +869,7 @@ def draw_help_overlay(img):
         "SPACE : Motor ON/OFF",
         "P     : Pause driving (car stops)",
         "S     : Save snapshot (dashboard PNG)",
-        "L / B : LED / Beeper toggle",
+        "L / B : LED bar / Beeper toggle",
         "H     : Close help",
         "",
         "Bright/reflective: R30 G40 B60~80",
@@ -879,13 +887,117 @@ def draw_help_overlay(img):
     return img
 
 
-def build_dashboard(views, processed_visual, histogram, direction, params,
+# ============================
+# ⭐ 4번 패널: 구역 분석 → 결정 (2_autoplot___rgb_filter.py 와 같은 구성)
+# ============================
+_FONT = cv2.FONT_HERSHEY_SIMPLEX
+_GREEN, _YELLOW, _RED = (0, 220, 0), (0, 220, 255), (0, 0, 255)
+_WHITE, _GRAY = (255, 255, 255), (160, 160, 160)
+
+# 규칙 번호는 decide_direction() 이 _dir_state["rule"] 에 기록 (회전 유지/벽 고정 포함)
+_RULES = ["1  |R-L| > DirTh", "2  C < 20%", "3  wall: avg > UpTh", "4  freer side"]
+
+
+def _ratio_color(ratio):
+    """도로선 비율에 따른 색: 초록(주행 가능) / 노랑 / 빨강(막힘)"""
+    if ratio < CENTER_CLEAR_THRESHOLD:
+        return _GREEN
+    return _YELLOW if ratio < 0.5 else _RED
+
+
+def _draw_arrow(img, direction, center, size):
+    """결정 방향 화살표 (직진=초록, 회전=노랑)"""
+    cx, cy = center
+    color = _GREEN if direction == "UP" else _YELLOW
+    if direction == "UP":
+        start, end = (cx, cy + size), (cx, cy - size)
+    elif direction == "LEFT":
+        start, end = (cx + size, cy), (cx - size, cy)
+    else:
+        start, end = (cx - size, cy), (cx + size, cy)
+    cv2.arrowedLine(img, start, end, color, 8, tipLength=0.45)
+
+
+def draw_analysis_panel(mask, direction, left_sum, center_sum, right_sum, params):
+    """④ 분석 패널: 구역 막대 / 결정 방향 화살표 / 좌우 균형 게이지 / 규칙 목록"""
+    img = np.full((PANEL_H, PANEL_W, 3), 22, np.uint8)
+    cv2.rectangle(img, (0, 0), (PANEL_W, 22), (30, 30, 30), -1)
+    cv2.putText(img, "4. Zone analysis -> Decision", (6, 16), _FONT, 0.5, _YELLOW, 1, cv2.LINE_AA)
+
+    # 구역별 도로선 비율 막대 (구역 넓이 x 높이 대비 %)
+    mh, mw = mask.shape[:2]
+    widths = (mw // 3, 2 * mw // 3 - mw // 3, mw - 2 * mw // 3)
+    top, bottom, bar_w, gap, x0 = 48, 118, 38, 18, 10
+    for i, (name, s) in enumerate(zip("LCR", (left_sum, center_sum, right_sum))):
+        ratio = s / max(widths[i] * mh * 255, 1)
+        x = x0 + i * (bar_w + gap)
+        bar_h = int(min(ratio, 1.0) * (bottom - top))
+        cv2.rectangle(img, (x, top), (x + bar_w, bottom), (70, 70, 70), 1)
+        cv2.rectangle(img, (x, bottom - bar_h), (x + bar_w, bottom), _ratio_color(ratio), -1)
+        pct = f"{ratio:.0%}"
+        (tw, _), _ = cv2.getTextSize(pct, _FONT, 0.42, 1)
+        cv2.putText(img, pct, (x + (bar_w - tw) // 2, top - 5), _FONT, 0.42, _WHITE, 1, cv2.LINE_AA)
+        cv2.putText(img, name, (x + 13, bottom + 15), _FONT, 0.5, _GRAY, 1, cv2.LINE_AA)
+    clear_y = bottom - int(CENTER_CLEAR_THRESHOLD * (bottom - top))
+    right_end = x0 + 3 * bar_w + 2 * gap
+    for xs in range(x0 - 4, right_end + 4, 8):  # 20% 직진 기준 점선
+        cv2.line(img, (xs, clear_y), (xs + 4, clear_y), (0, 200, 0), 1)
+    cv2.putText(img, "20%", (right_end + 4, clear_y + 4), _FONT, 0.35, (0, 200, 0), 1, cv2.LINE_AA)
+
+    # 결정 방향 카드 (큰 화살표) — [05] 주사위 정지 중이면 STOP 표시
+    stopped = dice_stop and not paused
+    dir_color = _RED if stopped else (_GREEN if direction == "UP" else _YELLOW)
+    cv2.rectangle(img, (200, 30), (310, 132), (50, 50, 50), -1)
+    cv2.rectangle(img, (200, 30), (310, 132), dir_color, 1)
+    if stopped:
+        cv2.rectangle(img, (233, 50), (277, 94), _RED, -1)
+        label = "DICE STOP"
+    else:
+        _draw_arrow(img, direction, (255, 72), 26)
+        label = "STRAIGHT" if direction == "UP" else direction
+    (tw, _), _ = cv2.getTextSize(label, _FONT, 0.55, 2)
+    cv2.putText(img, label, (255 - tw // 2, 122), _FONT, 0.55, dir_color, 2, cv2.LINE_AA)
+
+    # 좌우 균형 게이지 (R - L): 회색 구간 안 = 회전 안 함
+    th = params["direction_threshold"]
+    diff = right_sum - left_sum
+    y, gx0, gx1 = 152, 12, 308
+    cx, half = (gx0 + gx1) // 2, (gx1 - gx0) // 2
+    span = max(2 * th, abs(diff) * 1.1, 1)
+    th_px = int(th / span * half)
+    cv2.putText(img, "L <", (gx0, y - 8), _FONT, 0.38, _GRAY, 1, cv2.LINE_AA)
+    cv2.putText(img, "> R  lines balance", (gx1 - 112, y - 8), _FONT, 0.38, _GRAY, 1, cv2.LINE_AA)
+    cv2.rectangle(img, (gx0, y), (gx1, y + 10), (0, 90, 120), -1)
+    cv2.rectangle(img, (cx - th_px, y), (cx + th_px, y + 10), (90, 90, 90), -1)
+    cv2.line(img, (cx, y - 2), (cx, y + 12), _WHITE, 1)
+    mx = int(cx + np.clip(diff / span, -1, 1) * half)
+    color = _YELLOW if abs(diff) > th else _WHITE
+    tri = np.array([[mx, y + 11], [mx - 6, y + 21], [mx + 6, y + 21]], np.int32)
+    cv2.fillPoly(img, [tri], color)
+    cv2.putText(img, f"R-L = {diff:+,}   (DirTh {th:,})", (gx0, y + 34), _FONT, 0.38,
+                color, 1, cv2.LINE_AA)
+
+    # 규칙 목록 (이번 프레임에 적용된 규칙 강조, 유지/고정 중이면 * 표시)
+    fired, held = _dir_state["rule"], _dir_state["held"]
+    for i, text in enumerate(_RULES):
+        x, yy = 8 + (i % 2) * 158, 200 + (i // 2) * 16
+        active = (i + 1) == fired
+        if active:
+            cv2.rectangle(img, (x - 3, yy - 11), (x + 152, yy + 4), (0, 90, 0), -1)
+            if held:
+                text += " *hold"
+        cv2.putText(img, text, (x, yy), _FONT, 0.36, _WHITE if active else (110, 110, 110),
+                    1, cv2.LINE_AA)
+    return img
+
+
+def build_dashboard(views, analysis_panel, histogram, direction, params,
                     fps, paused, show_help):
     """2x2 패널 + 히스토그램 그래프 + 상태바를 하나의 이미지로 합성"""
-    top = np.hstack([_fit_panel(views["frame"], "1. Camera + ROI"),
+    top = np.hstack([_fit_panel(views["frame"], "1. Camera + ROI + Dice"),
                      _fit_panel(views["transformed"], "2. Bird's-eye view")])
     bottom = np.hstack([_fit_panel(views["gray"], "3. RGB weighted gray"),
-                        _fit_panel(processed_visual, "4. Line mask + decision")])
+                        analysis_panel])
     hist = draw_histogram_bar(histogram, PANEL_W * 2, 80, params["direction_threshold"])
     status = draw_status_bar(PANEL_W * 2, direction, params, fps, paused, show_help)
     dash = np.vstack([top, bottom, hist, status])
@@ -939,19 +1051,26 @@ def car_right(speed_left, speed_right):
     set_motor_speeds(speed_left, speed_left, -speed_right, -speed_right)
 
 
-_last_led_mode = None
+# LED 바 색 번호 → 화면 표시용 (이름, BGR)
+LED_COLORS = {0: ("RED", (0, 0, 255)), 1: ("GREEN", (0, 220, 0)), 2: ("BLUE", (255, 80, 0)),
+              3: ("YELLOW", (0, 220, 255)), 4: ("PURPLE", (200, 0, 200)),
+              5: ("CYAN", (255, 220, 0)), 6: ("WHITE", (255, 255, 255))}
+led_color = None  # 현재 LED 바 색 번호 (None = 꺼짐)
 
 
 def set_led_effect(mode):
-    """LED 효과 설정 — [FIX-6] 바뀔 때만 I2C 전송 (매 프레임 전송하면 루프가 느려짐)"""
-    global _last_led_mode
-    if not USE_LED_EFFECTS or not led_state:      # L 키로 끈 상태면 켜지 않음
-        _last_led_mode = None
+    """LED 바 색 설정 (L 로 꺼져 있거나 mode=None 이면 끔).
+    [FIX-6] 바뀔 때만 I2C 전송 (매 프레임 전송하면 루프가 느려짐)"""
+    global led_color
+    if not (USE_LED_EFFECTS and led_state):
+        mode = None
+    if mode == led_color:
         return
-    if mode == _last_led_mode:
-        return
-    _last_led_mode = mode
-    bot.Ctrl_WQ2812_ALL(1, mode)
+    if mode is None:
+        bot.Ctrl_WQ2812_ALL(0, 0)
+    else:
+        bot.Ctrl_WQ2812_ALL(1, mode)
+    led_color = mode
 
 
 def log_car_action(action_name, speed=None):
@@ -966,6 +1085,10 @@ def log_car_action(action_name, speed=None):
 
 def control_car(direction, up_speed, down_speed):
     """차량 제어 메인 함수"""
+    if not mouse_use:
+        car_stop()
+        set_led_effect(None)
+        return
     if direction == "UP":
         car_run(up_speed, up_speed)
         log_car_action("FORWARD", up_speed)
@@ -1042,7 +1165,8 @@ def analyze_histogram(histogram, rows=240):
 # [FIX-3/4] 방향 결정 상태 (프레임 사이에 기억)
 TURN_HOLD_FRAMES = 4         # 회전을 시작하면 최소 이 프레임 수만큼 유지 (좌우 떨림 방지)
 WALL_HOLD_SEC = 0.8          # 정면 벽 회피 방향을 고정하는 시간 (매 프레임 랜덤 → 지그재그 방지)
-_dir_state = {"last": "UP", "hold": 0, "wall_dir": None, "wall_until": 0.0}
+_dir_state = {"last": "UP", "hold": 0, "wall_dir": None, "wall_until": 0.0,
+              "rule": 4, "held": False}   # rule/held: 4번 패널 규칙 강조용
 
 
 def _beep_async(duration):
@@ -1081,7 +1205,8 @@ def decide_direction(
         print(f"Hist L:{left_sum:7d}({left_ratio:.2f}) C:{center_sum:7d}({center_ratio:.2f}) "
               f"R:{right_sum:7d}({right_ratio:.2f}) | L-R thr {direction_threshold}")
 
-    def result(direction, why):
+    def result(direction, why, rule, held=False):
+        st["rule"], st["held"] = rule, held
         if direction != "UP" and direction != st["last"]:
             st["hold"] = TURN_HOLD_FRAMES
         st["last"] = direction
@@ -1093,23 +1218,23 @@ def decide_direction(
 
     # 0. 정면 벽 회피 중이면 중앙이 뚫릴 때까지 같은 방향 유지
     if st["wall_dir"] and now < st["wall_until"] and not center_clear:
-        return result(st["wall_dir"], "wall escape (latched)")
+        return result(st["wall_dir"], "wall escape (latched)", 3, True)
     if center_clear:
         st["wall_dir"] = None
 
     # 1. 좌우 차이 (최우선)
     if abs(right_sum - left_sum) > direction_threshold:
-        return result("LEFT" if right_sum > left_sum else "RIGHT", "less lines on that side")
+        return result("LEFT" if right_sum > left_sum else "RIGHT", "less lines on that side", 1)
 
     # 회전 유지 (좌우 차이가 임계값 근처에서 오르내릴 때 떨림 방지)
     if st["hold"] > 0 and st["last"] in ("LEFT", "RIGHT") and not center_clear:
         st["hold"] -= 1
-        return result(st["last"], f"turn hold {st['hold']}")
+        return result(st["last"], f"turn hold {st['hold']}", 1, True)
     st["hold"] = 0
 
     # 2. 중앙 뚫림 → 직진
     if center_clear:
-        return result("UP", "center clear")
+        return result("UP", "center clear", 2)
 
     # 3. 중앙 막힘 + 좌우 비슷 = 정면 벽
     left_right_avg = (left_sum + right_sum) // 2
@@ -1121,8 +1246,8 @@ def decide_direction(
             if mouse_use:
                 _beep_async(0.15)
         st["wall_until"] = now + WALL_HOLD_SEC
-        return result(st["wall_dir"], "wall ahead")
-    return result("LEFT" if left_sum < right_sum else "RIGHT", "center blocked, pick freer side")
+        return result(st["wall_dir"], "wall ahead", 3)
+    return result("LEFT" if left_sum < right_sum else "RIGHT", "center blocked, pick freer side", 4)
 
 
 print("Direction decision functions defined successfully\n")
@@ -1151,6 +1276,7 @@ def handle_keyboard_input():
         paused = not paused
         if paused:
             car_stop()
+            set_led_effect(None)
         print(f"Driving: {'PAUSED' if paused else 'RESUMED'}")
         return "CONTINUE"
 
@@ -1180,16 +1306,13 @@ def handle_keyboard_input():
             print("Motor: DISABLED (Camera and display continue)")
             print("=" * 50)
             car_stop()  # 즉시 모터 정지
+            set_led_effect(None)
 
     # 'l': LED 토글
     elif key == ord("l"):
         led_state = not led_state
-        if led_state:
-            bot.Ctrl_WQ2812_ALL(1, 2)
-            print(f"LED: ON")
-        else:
-            bot.Ctrl_WQ2812_ALL(0, 0)
-            print(f"LED: OFF")
+        set_led_effect(None)  # 끄기 (켤 때는 다음 프레임에 주행 색으로 켜짐)
+        print(f"LED bar: {'ON' if led_state else 'OFF'}")
 
     # 'b': 부저 토글
     elif key == ord("b"):
@@ -1274,7 +1397,6 @@ beep_off_at = 0.0              # [FIX-5] 부저를 끌 시각 (0 이면 꺼져 �
 read_fail = 0                  # [FIX-9] 연속 프레임 읽기 실패 횟수
 start_time = time.time()
 led_state = LED_ON_START
-bot.Ctrl_WQ2812_ALL(1 if led_state else 0, 2)   # 시작 시 LED BAR 상태를 led_state 와 맞춤
 beep_state = False
 paused = False
 show_help = False
@@ -1339,6 +1461,8 @@ try:
                 if dice_dets and not dice_stop:
                     dice_stop = True
                     car_stop()
+                    if mouse_use:
+                        set_led_effect(0)              # LED 바 빨강 = 주사위 정지
                     if mouse_use:                      # 모터가 켜져 있을 때만 삐익~
                         _beep_async(ARGS.beep)         # [FIX-5] sleep 없이 (화면/키 입력 계속)
                     print(">>> Dice: STOP")
@@ -1388,11 +1512,6 @@ try:
             verbose=DEBUG_MODE and frame_count % 10 == 0,   # [FIX-7]
         )
 
-        # 방향 정보 시각화 (RGB 가중치 포함)
-        rgb_weights = (params["r_weight"], params["g_weight"], params["b_weight"])
-        processed_frame_visual = visualize_direction_on_frame(
-            processed_frame, direction, hist_left, hist_center, hist_right, rgb_weights
-        )
         if not paused and not dice_stop:          # [05] 주사위가 보이는 동안은 정지 유지
             control_car(direction, params["motor_up_speed"], params["motor_down_speed"])
 
@@ -1407,9 +1526,13 @@ try:
         # ⭐ [05] 주사위 박스를 '1. Camera + ROI' 화면에 덧그리기
         draw_dice(views["frame"], dice_dets, dice_ms)
 
+        # ⭐ 4번 패널: 구역 분석 → 결정 (화살표 포함)
+        analysis_panel = draw_analysis_panel(
+            processed_frame, direction, hist_left, hist_center, hist_right, params)
+
         # ⭐ 대시보드 출력 (한 창에 모든 단계 + 히스토그램 + 상태)
         dashboard = build_dashboard(
-            views, processed_frame_visual, histogram, direction, params,
+            views, analysis_panel, histogram, direction, params,
             fps, paused, show_help,
         )
         dashboard = settings_panel.compose(dashboard)

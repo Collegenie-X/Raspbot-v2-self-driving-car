@@ -1,0 +1,36 @@
+{
+  "trained_at": "2026-12-01T15:57:10",
+  "duration_min": 0.6,
+  "run_dir": "/Users/kimjongphil/Documents/GitHub/Raspbot-v2-self-driving-car/05_yolo11_pipeline/pc/runs/train/raspbot_yolo11",
+  "base_model": "yolo11n.pt",
+  "device": "cpu",
+  "classes": [
+    "car",
+    "green",
+    "oo",
+    "red",
+    "xx"
+  ],
+  "params": {
+    "epochs": 12,
+    "imgsz": 640,
+    "batch": 16
+  },
+  "results": {
+    "best": {
+      "epoch": 12,
+      "precision": 0.9163,
+      "recall": 0.5,
+      "mAP50": 0.60565,
+      "mAP50-95": 0.56507
+    },
+    "last": {
+      "epoch": 12,
+      "precision": 0.9163,
+      "recall": 0.5,
+      "mAP50": 0.60565,
+      "mAP50-95": 0.56507
+    },
+    "epochs_run": 12
+  }
+}

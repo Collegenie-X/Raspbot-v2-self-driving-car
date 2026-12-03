@@ -424,7 +424,7 @@ python3 04_drive_onnx.py --conf 0.3 --every 2
 ```
 
 키: SPACE 모터 ON/OFF, P 일시정지, S 스냅샷, L LED, B 부저, ESC 종료.
-(5차시 미션 주행: `05_day5_basic.py` — 단일 루프, `06_day5_thread.py` — 스레드 버전, 공통 부품 `day5_common.py`)
+(5차시 미션 주행: `day5_mission/` 폴더 — `05_day5_basic.py` 기본판, `06_day5_thread.py` 쓰레드판, 자세한 내용은 `day5_mission/README.md`)
 잘 안 잡히면 `--conf 0.3` → 01 로 돌아가 사진 보강 → 02 → 03 반복.
 
 

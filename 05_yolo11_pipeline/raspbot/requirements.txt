@@ -1,12 +1,29 @@
 # ===============================================================
-#  PC (Windows / Mac) — 라벨링·학습·변환용 (02, 03 단계)
-#  Python 3.12 가상환경에서 설치:  pip install -r requirements.txt
+#  PC (Windows / Mac) — 라벨링·학습·변환용 (02_label.py, 03_train_export.py)
 #  (라즈봇은 requirements-pi.txt 사용)
+#
+#  ⚠ "No module named 'cv2'" → 패키지가 없는 파이썬으로 실행한 것. 가상환경을 만들어 그 안에서 실행:
+#
+#  ── Mac / Linux (이 raspbot 폴더에서) ──
+#    python3.12 -m venv .venv
+#    source .venv/bin/activate
+#    pip install --prefer-binary -r requirements.txt
+#    python 02_label.py
+#
+#  ── Windows (PowerShell) ──
+#    py -3.12 -m venv .venv
+#    .venv\Scripts\Activate.ps1
+#    pip install --prefer-binary -r requirements.txt
+#    python 02_label.py
+#
+#  Python 3.10 ~ 3.12 권장 (3.13+ 는 PyTorch 휠이 없을 수 있음)
 # ===============================================================
 ultralytics>=8.3.0
-opencv-python>=4.8.0
+opencv-python>=4.8.0,<5     # 라벨링 창(cv2.imshow)이 필요하므로 headless 아님
 numpy>=1.23.0
 PyYAML>=6.0
 onnx>=1.16.0
 onnxslim>=0.1.31
 onnxruntime>=1.16.0
+ncnn>=1.0.20240410          # best_ncnn_model 변환용
+pnnx                        # ncnn 변환에 필요

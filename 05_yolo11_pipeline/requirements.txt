@@ -1,7 +1,24 @@
 # ===============================================================
 #  YOLO11 학습 파이프라인 — PC / Colab (라벨링·학습·검증·테스트·변환)
-#  설치:  pip install --prefer-binary -r requirements.txt
-#  Python 3.9 ~ 3.12 권장 (3.13+ 는 PyTorch 지원 여부 확인)
+#
+#  ⚠ "No module named 'cv2'" 가 나오면 → 패키지를 설치하지 않은 파이썬으로 실행한 것입니다.
+#     python3 하나에 여러 버전이 섞여 있을 수 있으니, 아래처럼 가상환경을 만들어 그 안에서 실행하세요.
+#
+#  ── Mac / Linux ──
+#    python3.12 -m venv .venv
+#    source .venv/bin/activate
+#    python -m pip install --upgrade pip
+#    pip install --prefer-binary -r requirements.txt
+#
+#  ── Windows (PowerShell) ──
+#    py -3.12 -m venv .venv
+#    .venv\Scripts\Activate.ps1
+#    python -m pip install --upgrade pip
+#    pip install --prefer-binary -r requirements.txt
+#
+#  설치 확인:  python -c "import cv2, ultralytics; print(cv2.__version__, ultralytics.__version__)"
+#
+#  Python 3.10 ~ 3.12 권장. 3.13 이상(예: Homebrew 의 최신 python3)은 PyTorch 휠이 없을 수 있습니다.
 # ===============================================================
 
 # --- 핵심: YOLO11 (PyTorch, torchvision, matplotlib, pandas 등 자동 설치) ---
@@ -9,15 +26,17 @@ ultralytics>=8.3.0
 
 # --- 이미지 처리 / 설정 ---
 # OpenCV 5.x 는 cv2.CascadeClassifier(Haar)가 빠져 있고, 일부 환경에서 소스 빌드로 설치가 매우 느림 → 4.x 고정
+# (SSH·서버처럼 화면이 없는 곳에서는 opencv-python-headless 로 바꿔도 됨. 단, 라벨링 창은 뜨지 않음)
 opencv-python>=4.8.0,<5
 numpy>=1.23.0
 PyYAML>=6.0
 
-# --- 9단계: 배포용 변환 (ONNX / NCNN) ---
+# --- 배포용 변환 (ONNX / NCNN) ---
 onnx>=1.15.0
 onnxslim>=0.1.31
 onnxruntime>=1.16.0
 ncnn>=1.0.20240410
+pnnx                         # ncnn 변환에 필요 (없으면 ultralytics 가 매번 내려받으려다 실패할 수 있음)
 
 # --- (선택) GPU 학습: CUDA 버전에 맞는 PyTorch 를 먼저 설치하세요 ---
 #   https://pytorch.org/get-started/locally/

@@ -1,11 +1,17 @@
 # ===============================================================
-#  라즈베리파이 5 (64-bit OS) — 추론 전용 (8단계 08_predict.py, source/ 주행 코드)
-#  설치:  pip install --prefer-binary -r requirements-pi.txt
-#  (학습은 PC/Colab 에서 하고 models/ 만 복사해 오세요)
+#  라즈베리파이 5 (64-bit Raspberry Pi OS) — 사진 수집·주행·추론 (00, 01, 04, 05, 06)
+#  학습은 PC 에서 하고 models/ 만 복사해 오세요.
+#
+#  설치 (Bookworm 의 시스템 파이썬은 pip 설치를 막으므로 플래그 필요):
+#    sudo apt install -y python3-opencv python3-smbus   # cv2 · I2C(Raspbot_Lib.py) — apt 가 가장 안정적
+#    pip install --prefer-binary --break-system-packages -r requirements-pi.txt
+#
+#  설치 확인:  python3 -c "import cv2, smbus, onnxruntime; print('OK', cv2.__version__)"
 # ===============================================================
-ultralytics>=8.3.0
-opencv-python>=4.8.0
 numpy>=1.23.0
 PyYAML>=6.0
-ncnn>=1.0.20240410        # best_ncnn_model 사용 시 (가장 빠름)
-# onnxruntime>=1.16.0     # best.onnx 사용 시
+onnxruntime>=1.16.0         # 04_drive_onnx.py, 05/06 (best.onnx)
+# opencv-python>=4.8.0,<5   # apt 의 python3-opencv 를 못 쓸 때만 주석 해제
+# smbus2                    # apt 의 python3-smbus 를 못 쓸 때만 (Raspbot_Lib.py 는 'import smbus')
+# ultralytics>=8.3.0        # .pt / ncnn 모델을 라즈봇에서 직접 돌릴 때만 (무거움)
+# ncnn>=1.0.20240410        # best_ncnn_model 사용 시

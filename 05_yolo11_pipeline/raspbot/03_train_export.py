@@ -29,7 +29,30 @@ import time
 import zipfile
 from pathlib import Path
 
+
+def _need(modules):
+    """필요한 패키지가 없으면 원인과 해결 방법을 알려 주고 종료 (ModuleNotFoundError 대신)."""
+    import importlib.util
+    missing = [pip for mod, pip in modules.items() if importlib.util.find_spec(mod) is None]
+    if not missing:
+        return
+    v = sys.version_info
+    msg = [f"[ERROR] 필요한 패키지가 없습니다: {', '.join(missing)}",
+           f"        지금 실행한 파이썬: {sys.executable}  (Python {v.major}.{v.minor})"]
+    if v >= (3, 13):
+        msg.append("        ⚠ Python 3.13 이상은 PyTorch/ultralytics 가 설치되지 않을 수 있습니다 → 3.12 권장")
+    msg += ["", "  해결 (이 폴더에서, 처음 한 번만):",
+            "    python3.12 -m venv .venv              # Windows: py -3.12 -m venv .venv",
+            "    source .venv/bin/activate             # Windows: .venv\\Scripts\\Activate.ps1",
+            "    pip install --prefer-binary -r requirements.txt",
+            f"    python {Path(sys.argv[0]).name}"]
+    sys.exit("\n".join(msg))
+
+
+_need({"yaml": "PyYAML", "ultralytics": "ultralytics"})
+
 import yaml
+
 
 HERE = Path(__file__).resolve().parent
 CONFIG = HERE / "config.yaml"

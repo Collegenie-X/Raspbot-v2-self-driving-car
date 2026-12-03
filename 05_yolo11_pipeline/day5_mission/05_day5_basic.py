@@ -19,6 +19,31 @@
       │   ⑥ 화면 + 키 입력
       └───┘
 
+  ■ 전체 동작 순서 (함수 호출)
+    main()
+     ├─ [준비] D.load_detector(모델) → D.open_camera(카메라) → D.init_servo()
+     │         → D.open_window(대시보드 창) → D.open_settings(트랙바 창)
+     │
+     ├─ [반복] while True:   (try 안)
+     │    ① cap.read()                      실패 → D.car_stop, MAX_READ_FAIL 번이면 종료
+     │    ② D.apply_settings(cap)           트랙바 값 → C 에 반영 + 카메라 밝기 · 명암 · 채도 · 감도
+     │    ③ D.process_lane(frame)           → direction(LEFT/RIGHT/UP), views, sums
+     │    ④ D.detect(det, frame)            YOLO_EVERY 프레임마다만 실행, 나머지는 이전 found 재사용
+     │    ⑤ motor_on 이면
+     │         action = mission(found, now) → "GO" / "STOP" / "PARK"  (필요하면 beep())
+     │         act(action, direction, found) → D.drive_lane / D.car_run / D.car_stop
+     │       아니면 action = "PAUSE", D.car_stop()
+     │    ⑥ D.set_led(action, led_on)       색이 바뀔 때만 LED 전송
+     │    ⑦ D.dashboard(...) → cv2.imshow → cv2.waitKey
+     │    ⑧ 키 확인                          ESC 종료 / SPACE motor_on 토글 / L led_on 토글
+     │
+     └─ [종료] finally: D.shutdown(cap)     모터 → 부저 → LED → 카메라 → 창 순서로 정리
+
+  ■ mission() 판단 순서 (위에서 먼저 걸리면 return)
+    parked → STOP  /  stop_until 전 → STOP  /  wait_green → green 이면 beep · GO, 아니면 STOP
+    red → beep · 3초 · wait_green  /  가까운 car → beep · 3초 · car_ignore
+    oo → 첫 발견 beep · PARK, 충분히 크면 beep · parked  /  xx → beep 만  /  나머지 → GO
+
   ■ 이 방식의 한계 (06 쓰레드판에서 해결)
     - YOLO 가 돌아가는 동안(0.1~0.2초) 차선 판단도, 모터 명령도 멈춘다
     - beep() 이 time.sleep 이라 삐익 하는 0.3초 동안 루프 전체가 멈춘다
@@ -52,16 +77,20 @@ M = {
 
 
 def beep():
-    """부저를 켜고 BEEP_S 초 뒤에 끈다.
-    sleep 하는 동안 루프 전체가 멈춘다 (기본판의 한계, 06 에서 해결)."""
+    """부저를 BEEP_S 초 동안 울린다 (켜기 → sleep → 끄기).
+    흐름: mission 이 미션을 발견했을 때 부른다. sleep 동안 루프 전체가 멈춘다 (06 에서 해결).
+    사용: D.bot.Ctrl_BEEP_Switch, time.sleep
+    """
     D.bot.Ctrl_BEEP_Switch(1)
     time.sleep(C.BEEP_S)
     D.bot.Ctrl_BEEP_Switch(0)
 
 
 def mission(found, now):
-    """YOLO 결과로 미션을 판단해 "GO" / "STOP" / "PARK" 를 돌려준다.
-    위에 있는 if 일수록 우선순위가 높다 (주차 완료 > 정지 중 > 초록 대기 > 빨강 > 차 > OO > XX)."""
+    """YOLO 결과(found)와 지금 시각으로 "GO" / "STOP" / "PARK" 를 정한다.
+    흐름: main 루프에서 SPACE 로 출발한 동안만 매 프레임 부른다. 정지 시간은 M["stop_until"] 에 기억한다.
+    사용: beep, M(미션 기억값), config(C) 의 시간 · 면적 기준
+    """
     if M["parked"]:                                   # 주차 완료 → 계속 정지
         return "STOP"
 
@@ -106,8 +135,10 @@ def mission(found, now):
 
 
 def act(action, direction, found):
-    """미션 판단 결과대로 모터를 움직인다.
-    GO = 차선 주행, PARK = OO 중심 쪽으로 접근, 그 외 = 정지."""
+    """mission 결과대로 모터를 움직인다.
+    흐름: GO = 차선 방향대로 주행, PARK = OO 중심 쪽으로 접근, 그 외 = 정지.
+    사용: D.drive_lane, D.car_run, D.car_stop
+    """
     if action == "GO":
         D.drive_lane(direction)
     elif action == "PARK" and "oo" in found:
@@ -118,8 +149,10 @@ def act(action, direction, found):
 
 
 def main():
-    """준비(모델 · 카메라 · 서보 · 트랙바) 후 while 루프 하나로 모든 일을 차례대로 한다.
-    어떻게 끝나든(ESC, Ctrl+C, 오류) finally 에서 shutdown 으로 모터를 멈춘다."""
+    """준비 후 while 루프 하나에서 [카메라 → 트랙바 → 차선 → YOLO(N프레임마다) → 미션 → 모터 → LED → 화면] 반복.
+    SPACE 로 출발/정지 토글(정지 중엔 PAUSE), 어떻게 끝나든 finally 에서 shutdown 으로 정리한다.
+    사용: D.load_detector · open_camera · open_window · open_settings · apply_settings · process_lane · detect, mission, act, D.set_led · dashboard · shutdown
+    """
     det = D.load_detector()               # 실패하면 이유 출력 후 종료
     cap = D.open_camera()
     D.init_servo()
@@ -147,7 +180,7 @@ def main():
                 continue
             read_fail = 0
 
-            D.apply_settings()                    # 트랙바 → C
+            D.apply_settings(cap)                 # 트랙바 → C, 카메라 영상 값
 
             # ② 차선 (매 프레임)
             direction, views, sums = D.process_lane(frame)

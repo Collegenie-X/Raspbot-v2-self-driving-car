@@ -1,5 +1,2 @@
-runs/
-reports/
-data/dataset/
 models/dice_model_*/
 __pycache__/

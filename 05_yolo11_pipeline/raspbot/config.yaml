@@ -1,7 +1,7 @@
 # ===================================================================
 #  라즈봇 실습용 설정 — 주사위(dice) 1클래스
-#  pc/scripts/ 의 단계 스크립트를 그대로 재사용합니다.
-#  ※ 상대경로는 pc/ 폴더 기준으로 해석되므로 ../raspbot/... 로 적습니다.
+#  02_label.py · 03_train_export.py 가 단독으로 읽습니다 (pc/ 폴더 불필요).
+#  데이터 경로는 이 파일 옆의 data/, models/, runs/, reports/ 로 고정입니다.
 # ===================================================================
 
 project_name: raspbot_dice
@@ -9,13 +9,7 @@ project_name: raspbot_dice
 classes:
   - dice    # 0: 정육면체 그림이 있는 주사위
 
-paths:
-  raw: ../raspbot/data/raw            # [01] 주행 중 SPACE→ENTER 로 찍은 사진
-  labeled: ../raspbot/data/labeled    # [02] 라벨링 폴더 (images/ + labels/)
-  dataset: ../raspbot/data/dataset    # [03] train/val/test 분할
-  runs: ../raspbot/runs
-  reports: ../raspbot/reports
-  models: ../raspbot/models           # [03] 최종 best.pt → [04] 에서 사용
+# 경로는 고정: data/raw, data/labeled, data/dataset, runs/, reports/, models/ (이 폴더 기준)
 
 split:
   train: 0.7

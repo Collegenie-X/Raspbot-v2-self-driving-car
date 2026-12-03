@@ -45,8 +45,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
 import cv2
 import numpy as np
 
-# Raspbot library path (also look in ../lib/raspbot when run inside the repository)
-sys.path.append(str(Path(__file__).resolve().parent.parent.parent / "lib" / "raspbot"))
+# Raspbot_Lib.py is bundled in this folder
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 WIN = "Raspbot Capture  [SPACE: save | ESC: quit]"
 WIDTH, HEIGHT = 320, 240               # saved photo size (same as the self-driving code)

@@ -507,7 +507,7 @@ def open_bot(mock: bool):
     if mock:
         return MockBot()
     import os, sys
-    sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib", "raspbot"))
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # 이 폴더의 Raspbot_Lib.py 사용
     from Raspbot_Lib import Raspbot
     return Raspbot()
 

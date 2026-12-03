@@ -236,7 +236,7 @@ print("  STEP 1: Loading Libraries...")
 print("=" * 50)
 
 # Raspbot 라이브러리 경로 추가
-sys.path.append(os.path.join(os.path.dirname(__file__), "..", "lib", "raspbot"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # 이 폴더의 Raspbot_Lib.py 사용
 
 import cv2
 import numpy as np

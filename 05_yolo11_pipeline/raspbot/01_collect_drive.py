@@ -3,7 +3,7 @@
 """
 [Step 01 - Raspbot] Collect photos with the real self-driving camera view (motors OFF)
 
-Runs 03_self_driving/2_autoplot___rgb_filter.py unchanged (same camera settings as driving)
+Runs the bundled copy 2_autoplot___rgb_filter.py unchanged (same camera settings as driving)
 with the motors always OFF, and adds capture keys: SPACE or C.
 
   SPACE : save the raw camera photo (beep-beep)      <- changed (motors never run)

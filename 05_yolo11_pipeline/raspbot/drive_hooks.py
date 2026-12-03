@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
-실제 자율주행 소스(03_self_driving/2_autoplot___rgb_filter.py)를 '수정하지 않고' 실행하면서
-기능 몇 개만 끼워 넣는 도우미 모듈  (01_collect_drive.py, 04_drive_yolo_test.py 가 사용)
+이 폴더에 함께 넣은 자율주행 소스 사본(2_autoplot___rgb_filter.py, 원본: 03_self_driving/)을 '수정하지 않고' 실행하면서
+기능 몇 개만 끼워 넣는 도우미 모듈  (01_collect_drive.py, 가 사용)
 
 왜 자율주행 소스를 그대로 쓰나?
   카메라 설정(해상도 320x240, 밝기·대비·채도·게인, 카메라 서보 각도)이 수집 때와 테스트 때
@@ -21,8 +21,10 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+import sys
+
 HERE = Path(__file__).resolve().parent
-REPO = HERE.parent.parent
+sys.path.insert(0, str(HERE))                    # Raspbot_Lib.py, settings_panel.py 를 이 폴더에서 찾음
 DRIVE_NAME = "2_autoplot___rgb_filter.py"
 MAIN_LOOP_MARK = "# 8단계: 메인 루프 실행"
 
@@ -46,24 +48,14 @@ class RememberingCamera:
 
 
 def find_drive_src() -> Path:
-    """자율주행 소스 위치 찾기 (PC 저장소 / 라즈봇 바탕화면 등 폴더 구성이 달라도 동작).
-    1) 환경변수 DRIVE_SRC   2) 이 폴더 근처의 03_self_driving/   3) 홈 폴더 아래 검색"""
+    """자율주행 소스 위치: 1) 환경변수 DRIVE_SRC  2) 이 폴더의 사본 (raspbot 폴더만으로 동작)"""
     env = os.environ.get("DRIVE_SRC")
     if env:
         return Path(env).expanduser()
-    for base in (HERE, HERE.parent, REPO, Path.home() / "Desktop", Path.home()):
-        cand = base / "03_self_driving" / DRIVE_NAME
-        if cand.exists():
-            return cand
-    home = Path.home()
-    for depth in ("*/", "*/*/", "*/*/*/", "*/*/*/*/"):            # 너무 깊이 뒤지지 않도록 4단계까지
-        found = sorted(home.glob(f"{depth}{DRIVE_NAME}"))
-        found = [f for f in found if "snapshots" not in f.parts]
-        if found:
-            return found[0]
-    raise SystemExit(f"[ERROR] 자율주행 소스 {DRIVE_NAME} 를 찾지 못했습니다.\n"
-                     f"        03_self_driving 폴더를 라즈봇에 복사하거나, 위치를 직접 지정하세요:\n"
-                     f"        DRIVE_SRC=/경로/03_self_driving/{DRIVE_NAME} python3 05_drive_onnx.py")
+    cand = HERE / DRIVE_NAME                     # 이 폴더에 함께 들어 있는 사본
+    if cand.exists():
+        return cand
+    raise SystemExit(f"[ERROR] {cand} 가 없습니다. raspbot 폴더를 통째로 복사하세요.")
 
 
 def run_drive(on_key=None, on_dashboard=None, no_motor=False):

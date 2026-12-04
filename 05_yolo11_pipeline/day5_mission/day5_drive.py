@@ -21,23 +21,134 @@
       ─▶ RGB 가중 흑백 ─▶ 선 마스크(선=흰색, 도로=검정) ─▶ 3칸 히스토그램 ─▶ LEFT / RIGHT / UP
 """
 import sys
+import time
 
 import cv2
 import numpy as np
 
 import config as C
+import safety as E                      # 오류 · 멈춤 체크 (safety.py)
 
-# ---------- 라즈봇 연결 (실패하면 이유 출력 후 종료) ----------
-try:
-    from Raspbot_Lib import Raspbot
-    bot = Raspbot()
-except ImportError as e:            # smbus 없음 = 라즈베리파이 아님
-    sys.exit(f"[ERROR] Cannot import Raspbot_Lib ({e})\n  Run this on the Raspberry Pi (Raspbot V2).")
-except OSError as e:                # I2C 연결 실패
-    sys.exit(f"[ERROR] Raspbot I2C connection failed ({e})\n  Check board power and I2C (raspi-config).")
+# ---------- 라즈봇 연결: 하드웨어가 이상해도 프로그램은 계속 ----------
+I2C_FAIL_RECONNECT = 10                  # I2C 가 이 횟수만큼 연속 실패하면 보드에 다시 연결
+RECONNECT_S = 3.0                        # 연결 실패 시 다시 시도하는 간격(초)
+
+
+class _I2CProbe:
+    """smbus 장치를 감싸서 I2C 오류를 safety 로 보고하고 연속 실패 횟수를 센다.
+    (Raspbot_Lib 은 I2C 오류를 print 만 하고 삼켜서, 여기서 가로채야 어디서 났는지 알 수 있다)
+    """
+    def __init__(self, dev, owner):
+        self._dev, self._owner = dev, owner
+
+    def __getattr__(self, name):
+        fn = getattr(self._dev, name)
+
+        def call(*a, **k):
+            try:
+                r = fn(*a, **k)
+                self._owner.i2c_fail = 0
+                return r
+            except Exception as e:
+                self._owner.i2c_fail += 1
+                E.report(f"I2C {name} (fail {self._owner.i2c_fail} in a row)", e)
+                raise                    # Raspbot_Lib 의 except 가 받아서 넘어감
+        return call
+
+
+class SafeBot:
+    """Raspbot 대신 쓰는 안전한 보드 객체 (bot.Ctrl_Muto(...) 처럼 똑같이 쓴다).
+    - 보드 연결 실패(라즈베리파이 아님 · 전원 꺼짐 · I2C 꺼짐) → 종료하지 않고 RECONNECT_S 초마다 다시 연결
+    - 명령 중 오류 → 출력만 하고 None
+    - I2C 가 I2C_FAIL_RECONNECT 번 연속 실패 → 보드에 다시 연결 (전압 강하로 보드가 리셋된 경우)
+    """
+    def __init__(self):
+        self._bot, self._next_try, self.i2c_fail = None, 0.0, 0
+        self._connect()
+
+    def _connect(self):
+        try:
+            from Raspbot_Lib import Raspbot
+            b = Raspbot()
+            b._device = _I2CProbe(b._device, self)
+            self._bot, self.i2c_fail = b, 0
+            E.notice("Raspbot board connected (I2C 0x2B)")
+        except ImportError as e:         # smbus 없음 = 라즈베리파이가 아님
+            self._bot, self._next_try = None, time.time() + 3600
+            E.report("Raspbot import (not a Raspberry Pi? -> running WITHOUT motors)", e)
+        except Exception as e:           # 보드 전원 · I2C 문제
+            self._bot, self._next_try = None, time.time() + RECONNECT_S
+            E.report(f"Raspbot connect (retry in {RECONNECT_S:.0f}s, check board power / I2C)", e)
+
+    @property
+    def connected(self):
+        return self._bot is not None
+
+    def __getattr__(self, name):
+        def call(*a):
+            if self.i2c_fail >= I2C_FAIL_RECONNECT:
+                E.notice(f"I2C failed {self.i2c_fail} times -> reconnecting board")
+                self._bot = None
+                self._next_try = 0.0
+            if self._bot is None:
+                if time.time() < self._next_try:
+                    return None          # 아직 재연결 시각이 아님 → 명령은 버림
+                self._connect()
+                if self._bot is None:
+                    return None
+            try:
+                return getattr(self._bot, name)(*a)
+            except Exception as e:
+                E.report(f"hardware {name}{a}", e)
+                return None
+        return call
+
+
+bot = SafeBot()
 
 PANEL_W, PANEL_H = 320, 240                          # 대시보드 한 칸 크기
 REQUIRED_CLASSES = ("red", "green", "car", "oo", "xx")  # 미션에 필요한 YOLO 클래스
+
+
+
+def safe_stop():
+    """car_stop 을 부르되, 여기서 오류가 나도 무시한다 (정지 시도 자체가 프로그램을 죽이면 안 됨).
+    흐름: 메인 루프의 except, 카메라 실패, 프레임 지연 시 부른다.
+    사용: car_stop, report
+    """
+    try:
+        car_stop()
+    except Exception as e:
+        E.report("car_stop", e)
+
+
+def frame_ok(frame):
+    """프레임이 정상(3채널, 크기 > 0)인지 확인한다."""
+    return frame is not None and getattr(frame, "ndim", 0) == 3 and frame.shape[0] > 0 and frame.shape[1] > 0
+
+
+def reopen_camera(cap):
+    """카메라를 닫고 다시 연다. 실패해도 종료하지 않고 (열리지 않은) cap 을 돌려준다.
+    흐름: 카메라 읽기가 MAX_READ_FAIL 번 연속 실패하면 05 main · 06 camera_worker 가 부른다.
+    사용: cap.release, cv2.VideoCapture, cap.set
+    """
+    E.notice("Camera read failing -> reopening camera ...")
+    try:
+        cap.release()
+    except Exception:
+        pass
+    time.sleep(0.5)
+    cap = cv2.VideoCapture(0)
+    try:
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, C.CAM_W)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, C.CAM_H)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    except Exception as e:
+        E.report("camera reopen", e)
+    global _cam_prev
+    _cam_prev = None                      # 다시 연 카메라에 밝기 등을 다시 보내도록
+    E.notice("Camera reopened" if cap.isOpened() else "Camera reopen failed, will retry")
+    return cap
 
 
 # =====================================================================
@@ -87,42 +198,50 @@ def init_servo():
     흐름: 04/05/06 main 시작 시 한 번, 트랙바로 각도가 바뀌면 apply_settings 가 다시 부른다.
     사용: bot.Ctrl_Servo
     """
-    bot.Ctrl_Servo(1, C.SERVO_PAN)       # 1번 = 좌우
-    bot.Ctrl_Servo(2, C.SERVO_TILT)      # 2번 = 상하
+    try:
+        bot.Ctrl_Servo(1, int(C.SERVO_PAN))       # 1번 = 좌우
+        bot.Ctrl_Servo(2, int(C.SERVO_TILT))      # 2번 = 상하
+    except Exception as e:
+        E.report("servo", e)
 
 
 def open_camera():
     """카메라를 열고 첫 프레임까지 읽어서 정상인지 확인한다.
-    흐름: 05/06 main 준비 단계에서 부른다. 열리지 않거나 프레임이 없으면 이유를 출력하고 종료.
-    사용: cv2.VideoCapture, cap.set, cap.read, sys.exit
+    흐름: 04/05/06 main 준비 단계에서 부른다. 실패해도 종료하지 않는다 → 루프가 계속 다시 연다.
+    사용: cv2.VideoCapture, cap.set, cap.read
     """
     cap = cv2.VideoCapture(0)
-    if not cap.isOpened():
-        sys.exit("[ERROR] Cannot open camera. Check the cable or close other camera apps.")
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, C.CAM_W)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, C.CAM_H)
-    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # 오래된 프레임이 쌓이지 않게
-    ok, frame = cap.read()               # 실제로 한 장 읽어서 확인
-    if not ok or frame is None:
-        cap.release()
-        sys.exit("[ERROR] Cannot read the first camera frame.")
-    print(f"[CAM] {frame.shape[1]}x{frame.shape[0]}")
+    try:
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, C.CAM_W)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, C.CAM_H)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # 오래된 프레임이 쌓이지 않게
+        if not cap.isOpened():
+            E.notice("Cannot open camera (cable? other camera app?) -> will keep retrying")
+            return cap
+        ok, frame = cap.read()               # 실제로 한 장 읽어서 확인
+        if ok and frame_ok(frame):
+            E.notice(f"Camera {frame.shape[1]}x{frame.shape[0]}")
+        else:
+            E.notice("Cannot read the first camera frame -> will keep retrying")
+    except Exception as e:
+        E.report("open camera", e)
     return cap
 
 
 def load_detector():
     """C.MODEL_PATH 의 YOLO11 ONNX 모델을 불러와 검출기를 돌려준다.
-    흐름: 05/06 main 준비 단계에서 부른다. 파일이 없거나 깨지면 종료, 클래스가 모자라면 경고만.
-    사용: onnx_detector.OnnxDetector, REQUIRED_CLASSES, sys.exit
+    흐름: 04/05/06 main 준비 단계에서 부른다. 파일이 없거나 깨지면 None → "차선만 주행" 모드로 계속.
+    사용: onnx_detector.OnnxDetector, REQUIRED_CLASSES
     """
-    from onnx_detector import OnnxDetector
     if not C.MODEL_PATH.exists():
-        sys.exit(f"[ERROR] Model not found: {C.MODEL_PATH}\n"
-                 "  On PC: yolo export model=best.pt format=onnx imgsz=320, then copy to models/")
+        E.notice(f"Model not found: {C.MODEL_PATH} -> LANE ONLY (no YOLO missions)")
+        return None
     try:
+        from onnx_detector import OnnxDetector
         det = OnnxDetector(C.MODEL_PATH)
     except Exception as e:
-        sys.exit(f"[ERROR] Failed to load model: {e}")
+        E.report("load model -> LANE ONLY (no YOLO missions)", e)
+        return None
     names = {str(n).lower() for n in det.names.values()}
     missing = [c for c in REQUIRED_CLASSES if c not in names]
     print("[MODEL]", det.names)
@@ -136,7 +255,7 @@ def shutdown(cap):
     흐름: 05/06 main 의 finally 에서 부른다. 한 단계가 실패해도 나머지는 계속 실행한다.
     사용: car_stop, bot.Ctrl_BEEP_Switch, set_led, cap.release, cv2.destroyAllWindows
     """
-    for step in (car_stop, lambda: bot.Ctrl_BEEP_Switch(0), lambda: set_led("OFF", False),
+    for step in (E.restore_terminal, car_stop, lambda: bot.Ctrl_BEEP_Switch(0), lambda: set_led("OFF", False),
                  cap.release, cv2.destroyAllWindows):
         try:
             step()
@@ -228,9 +347,18 @@ def detect(det, frame):
     흐름: 04 main · 05 main(N프레임마다) · 06 yolo_worker 가 부르고, found 는 미션 판단으로 간다.
     사용: det.predict, C.CONF (같은 클래스는 가장 큰 박스만 남김)
     """
-    h, w = frame.shape[:2]
     found, boxes = {}, []
-    for name, score, (x1, y1, x2, y2) in det.predict(frame, conf=max(C.CONF, 0.05)):
+    if det is None or not frame_ok(frame):    # 모델 없음 · 빈 프레임 → 아무것도 못 봄
+        return found, boxes
+    h, w = frame.shape[:2]
+    t0 = time.time()
+    results = det.predict(frame, conf=max(C.CONF, 0.10))
+    dt = time.time() - t0
+    if dt > 1.0:                          # 추론이 비정상적으로 느림 → 화면에 알림
+        E.notice(f"YOLO slow: {dt:.1f}s ({len(results)} boxes)")
+    for name, score, (x1, y1, x2, y2) in results:
+        if not all(np.isfinite((x1, y1, x2, y2))) or x2 <= x1 or y2 <= y1:
+            continue                      # 이상한 박스는 버림
         name = str(name).lower()
         area = (x2 - x1) * (y2 - y1) / (w * h)
         cx = ((x1 + x2) / 2 / w) * 2 - 1
@@ -309,9 +437,18 @@ def apply_settings(cap=None):
     사용: SettingsPanel.all, setattr, init_servo, apply_camera (06 은 cap 없이 → 카메라 쓰레드가 apply_camera)
     """
     old = (C.SERVO_PAN, C.SERVO_TILT)
-    for key, val in _panel_obj.all().items():
+    try:
+        values = _panel_obj.all() if _panel_obj is not None else {}
+    except cv2.error as e:                # Settings 창을 닫았을 때 등 → 이전 값 유지
+        E.report("trackbar read", e)
+        values = {}
+    for key, val in values.items():
+        if val < 0:                       # -1 = 트랙바를 못 읽음 → 이전 값 유지
+            continue
         s = _scale[key]
         setattr(C, key, val / s if s != 1 else val)
+    if C.ROI_BOTTOM - C.ROI_TOP < 20:     # 위 · 아래가 뒤집히면 차선 처리가 깨짐
+        C.ROI_TOP = max(0, C.ROI_BOTTOM - 20)
     if (C.SERVO_PAN, C.SERVO_TILT) != old:
         init_servo()
     if cap is not None:
@@ -333,7 +470,7 @@ def apply_camera(cap):
         cap.set(cv2.CAP_PROP_CONTRAST, cam[1])
         cap.set(cv2.CAP_PROP_SATURATION, cam[2])
         cap.set(cv2.CAP_PROP_GAIN, cam[3])
-    except cv2.error as e:
+    except Exception as e:
         print("[WARN] Camera setting failed:", e)
 
 
@@ -353,18 +490,21 @@ def set_led(action, led_on):
     color = LED_COLOR.get(action) if led_on else None
     if color == _led_now:
         return
-    if color is None:
-        bot.Ctrl_WQ2812_ALL(0, 0)
-    else:
-        bot.Ctrl_WQ2812_ALL(1, color)
-    _led_now = color
+    try:
+        if color is None:
+            bot.Ctrl_WQ2812_ALL(0, 0)
+        else:
+            bot.Ctrl_WQ2812_ALL(1, color)
+        _led_now = color
+    except Exception as e:                # LED 실패는 주행과 무관 → 출력만
+        E.report("LED", e)
 
 
 # =====================================================================
 # 6. 대시보드 — 1 카메라 · 2 Bird's-eye · 3 RGB gray · 4 분석 + 상태바
 # =====================================================================
 BOX_COLOR = {"red": (0, 0, 255), "green": (0, 220, 0), "car": (255, 120, 0),
-             "oo": (0, 255, 255), "xx": (255, 0, 255)}
+             "oo": (0, 255, 255), "xx": (255, 0, 255), "dice": (0, 0, 255)}
 _FONT = cv2.FONT_HERSHEY_SIMPLEX
 _GREEN, _YELLOW, _RED = (0, 220, 0), (0, 220, 255), (0, 0, 255)
 _WHITE, _GRAY, _DARK = (255, 255, 255), (130, 130, 130), (70, 70, 70)
@@ -509,9 +649,19 @@ def dashboard(frame, views, boxes, direction, sums, action, motor_on, fps, led_o
     cam = frame.copy()
     cv2.polylines(cam, [views["roi"].astype(np.int32)], True, (0, 255, 0), 2)
     for name, score, (x1, y1, x2, y2) in boxes:
-        c = BOX_COLOR.get(name, (255, 255, 255))
-        cv2.rectangle(cam, (int(x1), int(y1)), (int(x2), int(y2)), c, 2)
-        cv2.putText(cam, f"{name} {score:.2f}", (int(x1), max(12, int(y1) - 4)), _FONT, 0.45, c, 1)
+        if not all(np.isfinite((x1, y1, x2, y2))):
+            continue
+        c = BOX_COLOR.get(name, (0, 0, 255))          # 모르는 클래스는 빨강
+        S = cam.shape[1] / PANEL_W                    # 640 폭 → 패널(320)로 줄어드니 2배로 그림
+        p1, p2 = (int(x1), int(y1)), (int(x2), int(y2))
+        cv2.rectangle(cam, p1, p2, c, max(4, int(4 * S)))              # 박스 테두리 두껍게
+        label = f"{name} {score * 100:.0f}%"                            # 예: dice 89%
+        fs, ft = 0.4 * S, max(2, int(2 * S))                            # 큰 글씨 + 굵게
+        (tw, th), base = cv2.getTextSize(label, _FONT, fs, ft)
+        ty = p1[1] - 6 if p1[1] - th - 10 >= 0 else p1[1] + th + 8      # 위에 공간 없으면 박스 안쪽
+        cv2.rectangle(cam, (p1[0], ty - th - 6), (p1[0] + tw + 8, ty + base), c, -1)   # 글자 배경
+        txt_c = (0, 0, 0) if sum(c) > 400 else (255, 255, 255)        # 밝은 배경이면 검은 글씨
+        cv2.putText(cam, label, (p1[0] + 4, ty), _FONT, fs, txt_c, ft, cv2.LINE_AA)
 
     analysis = analysis_panel(views["mask"], direction, sums, boxes, (frame.shape[1], frame.shape[0]))
 
@@ -522,7 +672,13 @@ def dashboard(frame, views, boxes, direction, sums, action, motor_on, fps, led_o
     bar = np.full((40, PANEL_W * 2, 3), 15, np.uint8)
     color = {"GO": (0, 220, 0), "STOP": (0, 0, 255), "PARK": (0, 255, 255)}.get(action, (160, 160, 160))
     cv2.putText(bar, f"{action}", (10, 28), _FONT, 0.8, color, 2)
+    if E.status["why"]:                     # 왜 멈췄는지 (예: WAIT GREEN 12s, PARKED)
+        bar = np.vstack([bar, np.full((22, PANEL_W * 2, 3), 15, np.uint8)])
+        cv2.putText(bar, E.status["why"][:80], (10, 56), _FONT, 0.45, (0, 220, 255), 1)
     cv2.putText(bar, f"MOTOR {'ON' if motor_on else 'OFF'}  LED {'ON' if led_on else 'OFF'}  FPS {fps:.1f}"
                      f" | SPACE go/stop  L led  ESC quit",
                 (120, 26), _FONT, 0.42, (200, 200, 200), 1)
+    if E.last_msg["text"] and time.time() - E.last_msg["t"] < 5.0:   # 최근 5초 안의 오류 → 빨간 글씨
+        bar[:] = (0, 0, 60)
+        cv2.putText(bar, E.last_msg["text"], (10, 26), _FONT, 0.42, (80, 80, 255), 1)
     return np.vstack([top, bot_row, bar])

@@ -26,8 +26,7 @@
   (Raspbot_Lib 은 라즈봇에 이미 설치된 것을 사용)
 
 실행 (라즈봇 VNC 터미널):
-  python3 04_drive_onnx.py                          # 주사위가 보이면 정지 + 삐익, 사라지고 3초 뒤 다시 주행
-  python3 04_drive_onnx.py --resume-delay 5         # 사라진 뒤 5초 기다렸다 출발
+  python3 04_drive_onnx.py                          # 주사위가 보이면 2초 정지 + 삐익삐익, 그 뒤 다시 주행
   python3 04_drive_onnx.py --no-stop                # 정지하지 않고 박스만 표시
   python3 04_drive_onnx.py --conf 0.3 --every 2
   python3 04_drive_onnx.py --model 다른경로/best.onnx
@@ -118,6 +117,14 @@ class OnnxDetector:
         scores = out[:, 4:]
         cls = scores.argmax(1)
         sc = scores[np.arange(len(cls)), cls]
+        self.last_max = float(sc.max()) if len(sc) else 0.0   # 진단용: conf 미만이어도 가장 높은 점수
+        self.last_best = None                                  # 진단용: 가장 높은 후보 (이름, 점수, 박스)
+        if len(sc):
+            b = int(sc.argmax())
+            bcx, bcy, bbw, bbh = out[b, :4]
+            self.last_best = (self.names.get(int(cls[b]), str(cls[b])), float(sc[b]),
+                              [max(0, (bcx - bbw / 2 - px) / r), max(0, (bcy - bbh / 2 - py) / r),
+                               min(w, (bcx + bbw / 2 - px) / r), min(h, (bcy + bbh / 2 - py) / r)])
         keep = sc >= conf
         out, cls, sc = out[keep], cls[keep], sc[keep]
         if not len(sc):
@@ -150,17 +157,54 @@ class OnnxDetector:
         return keep
 
 
-def draw_dice(img, dets, ms):
-    """[05] 검출 결과를 카메라 화면에 그리기."""
+def diagnose_frame(frame, max_score, conf):
+    """[진단] 주사위가 안 잡힐 때 원인 추정: 초점(흐림) / 밝기 / 점수 부족."""
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    sharp = cv2.Laplacian(gray, cv2.CV_64F).var()   # 작을수록 흐림 (초점 문제)
+    bright = gray.mean()
+    why, codes = [], []
+    if sharp < 60:
+        codes.append("BLUR/FOCUS")
+        why.append(f"BLUR(sharp {sharp:.0f}<60) → 렌즈 초점/흔들림/렌즈 오염 확인")
+    if bright < 50:
+        codes.append("TOO DARK")
+        why.append(f"TOO DARK(bright {bright:.0f}) → 조명 밝게 / Cam Brightness 올리기")
+    elif bright > 200:
+        codes.append("TOO BRIGHT")
+        why.append(f"TOO BRIGHT(bright {bright:.0f}) → 반사/역광, Cam Brightness 내리기")
+    if conf * 0.5 <= max_score < conf:
+        codes.append(f"LOW SCORE {max_score:.2f}")
+        why.append(f"NEAR MISS(best {max_score:.2f} < conf {conf}) → --conf {max(0.1, max_score - 0.05):.2f} 시도")
+    elif max_score < conf * 0.5:
+        codes.append("NO DICE")
+        why.append(f"NO DICE-LIKE OBJECT(best {max_score:.2f}) → 주사위가 화면에 있는지, 너무 멀거나 작은지 확인")
+    return sharp, bright, why, codes
+
+
+def draw_yolo_status(img, text, level):
+    """[에러 출력] 카메라 화면 아래쪽에 YOLO 상태 표시. level: ok / warn / error"""
+    if not text:
+        return
+    color = {"ok": (0, 160, 0), "warn": (0, 140, 255), "error": (0, 0, 220)}[level]
     font = cv2.FONT_HERSHEY_SIMPLEX
+    h, w = img.shape[:2]
+    cv2.rectangle(img, (0, h - 22), (w, h), color, -1)
+    cv2.putText(img, f"YOLO: {text}"[:48], (4, h - 7), font, 0.42, (255, 255, 255), 1, cv2.LINE_AA)
+
+
+def draw_dice(img, dets, ms):
+    """[05] 검출 결과(dice)를 카메라 화면에 그리기."""
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    S = img.shape[1] / 320                                                 # 640 폭이면 2배 (패널로 줄어듦)
+    fs, ft = 0.4 * S, max(2, int(2 * S))                                   # 큰 글씨 + 굵게
     for name, conf, (x1, y1, x2, y2) in dets:
         p1, p2 = (int(x1), int(y1)), (int(x2), int(y2))
-        cv2.rectangle(img, p1, p2, DICE_COLOR, 3)                          # 굵은 빨간 박스
-        label = f"{name.upper()} {conf * 100:.0f}%"                        # 예: DICE 87%
-        (tw, th), base = cv2.getTextSize(label, font, 0.5, 2)
-        ty = p1[1] - 4 if p1[1] - th - 8 >= 0 else p1[1] + th + 6          # 위에 공간 없으면 박스 안쪽
-        cv2.rectangle(img, (p1[0] - 1, ty - th - 4), (p1[0] + tw + 6, ty + base), DICE_COLOR, -1)
-        cv2.putText(img, label, (p1[0] + 3, ty), font, 0.5, (255, 255, 255), 2, cv2.LINE_AA)
+        cv2.rectangle(img, p1, p2, DICE_COLOR, max(4, int(4 * S)))         # 두꺼운 빨간 박스
+        label = f"{name} {conf * 100:.0f}%"                                # 예: dice 89%
+        (tw, th), base = cv2.getTextSize(label, font, fs, ft)
+        ty = p1[1] - 6 if p1[1] - th - 10 >= 0 else p1[1] + th + 8         # 위에 공간 없으면 박스 안쪽
+        cv2.rectangle(img, (p1[0], ty - th - 6), (p1[0] + tw + 8, ty + base), DICE_COLOR, -1)
+        cv2.putText(img, label, (p1[0] + 4, ty), font, fs, (255, 255, 255), ft, cv2.LINE_AA)
     if dets:                                                               # 오른쪽 위: 찾은 개수
         text = f"FOUND: {dets[0][0].upper()} x{len(dets)}  {ms:.0f}ms"
         (tw, th), _ = cv2.getTextSize(text, font, 0.5, 2)
@@ -207,7 +251,7 @@ _ap = argparse.ArgumentParser(description="자율주행 + best.onnx 주사위 �
 _ap.add_argument("--model", default=str(DEFAULT_MODEL), help="best.onnx 경로")
 _ap.add_argument("--conf", type=float, default=0.5, help="검출 기준 점수 (낮을수록 많이 검출)")
 _ap.add_argument("--every", type=int, default=3, help="N 프레임마다 YOLO 실행 (주행을 부드럽게)")
-_ap.add_argument("--no-stop", action="store_true", help="주사위를 봐도 멈추지 않음 (박스만 표시)")
+_ap.add_argument("--no-stop", action="store_true", help="주사위를 봐도 소리 내지 않음 (박스만 표시)")
 _ap.add_argument("--beep", type=float, default=0.5, help="주사위 발견 시 삐익 소리 길이(초)")
 _ap.add_argument("--resume-delay", type=float, default=3.0, help="주사위가 사라진 뒤 출발까지 기다릴 시간(초)")
 ARGS = _ap.parse_args()
@@ -219,7 +263,23 @@ try:
     DETECTOR = OnnxDetector(_model_path)
 except ImportError:
     raise SystemExit("[ERROR] pip install onnxruntime")
-print(f"Model: {_model_path.name}\n")
+except Exception as e:
+    raise SystemExit(f"[ERROR] 모델을 열 수 없음 ({type(e).__name__}): {e}\n"
+                     "        → best.onnx 가 깨졌거나 onnxruntime 버전이 낮음. PC 에서 다시 export 후 복사")
+DETECTOR.last_max = 0.0
+DETECTOR.last_best = None
+try:   # 시작 전 시험 추론 1회 (입력/출력 모양 확인)
+    _out = DETECTOR.sess.run(None, {DETECTOR.input_name:
+                                    np.zeros((1, 3, DETECTOR.size, DETECTOR.size), np.float32)})[0]
+    _nc = _out.shape[1] - 4
+    print(f"Model: {_model_path.name} | input {DETECTOR.size}x{DETECTOR.size} | "
+          f"output {tuple(_out.shape)} | classes {DETECTOR.names}")
+    if _nc != len(DETECTOR.names):
+        print(f"[WARN] 출력 클래스 수({_nc}) ≠ 이름 수({len(DETECTOR.names)}) → 다른 모델일 수 있음")
+except Exception as e:
+    raise SystemExit(f"[ERROR] 시험 추론 실패 ({type(e).__name__}): {e}\n"
+                     "        → YOLO11 detect 모델(.onnx, imgsz=320)인지 확인")
+print()
 
 
 # ============================================================
@@ -837,7 +897,7 @@ def draw_status_bar(width, direction, params, fps, paused, show_help):
 
     motor_txt = "PAUSED" if paused else ("MOTOR ON" if mouse_use else "MOTOR OFF")
     motor_col = (0, 165, 255) if paused else ((0, 220, 0) if mouse_use else (0, 0, 255))
-    if dice_stop and not paused:                                   # [05] 주사위 때문에 정지 중
+    if dice_stop and mouse_use and not paused:                     # [05] 주사위 때문에 정지 중
         motor_txt, motor_col = "DICE STOP", (0, 255, 255)
         if dice_waiting:                                           # 사라진 뒤 출발까지 남은 시간
             left = max(0.0, ARGS.resume_delay - (time.time() - dice_last_seen))
@@ -1178,6 +1238,28 @@ def _beep_async(duration):
     beep_off_at = time.time() + duration
 
 
+def _beep_pattern(times=2, on=0.15, off=0.1):
+    """주사위 경고음 '삐익삐익' — 켜고/끌 시각 목록만 예약 (주행 루프를 멈추지 않음)."""
+    global beep_schedule
+    if not USE_BEEP:
+        return
+    now = time.time()
+    beep_schedule = []
+    for i in range(times):
+        start = now + i * (on + off)
+        beep_schedule += [(start, 1), (start + on, 0)]
+
+
+def _update_beep():
+    """매 프레임 호출: 예약된 시각이 된 부저 ON/OFF 를 실행."""
+    global beep_off_at
+    if beep_off_at and time.time() >= beep_off_at:
+        bot.Ctrl_BEEP_Switch(0)
+        beep_off_at = 0.0
+    while beep_schedule and time.time() >= beep_schedule[0][0]:
+        bot.Ctrl_BEEP_Switch(beep_schedule.pop(0)[1])
+
+
 def decide_direction(
     histogram, direction_threshold, up_threshold, detect_value, roi_top_y, roi_bottom_y,
     rows=240, verbose=False,
@@ -1260,6 +1342,33 @@ print("  Defining Helper Functions")
 print("=" * 50)
 
 
+# ── 터미널 키 입력 (OpenCV 창이 키를 못 받는 환경 대비: 터미널에서 SPACE/ESC 등) ──
+import select
+import atexit
+try:
+    import termios
+    import tty
+    if sys.stdin.isatty():
+        _old_term = termios.tcgetattr(sys.stdin)
+        tty.setcbreak(sys.stdin.fileno())   # Enter 없이 한 글자씩 읽기
+        atexit.register(lambda: termios.tcsetattr(sys.stdin, termios.TCSADRAIN, _old_term))
+        _TERM_KEYS = True
+    else:
+        _TERM_KEYS = False
+except Exception:
+    _TERM_KEYS = False
+
+
+def _terminal_key():
+    """터미널에 눌린 키가 있으면 그 코드, 없으면 255."""
+    if not _TERM_KEYS:
+        return 255
+    if select.select([sys.stdin], [], [], 0)[0]:
+        ch = sys.stdin.read(1)
+        return ord(ch) & 0xFF if ch else 255
+    return 255
+
+
 def handle_keyboard_input():
     """
     키보드 입력 처리
@@ -1270,6 +1379,8 @@ def handle_keyboard_input():
     global mouse_use, led_state, beep_state, paused, show_help  # 전역 변수 사용 선언
 
     key = cv2.waitKey(1) & 0xFF
+    if key == 255:                 # OpenCV 창에 키가 안 들어왔으면 터미널 입력 확인
+        key = _terminal_key()
 
     # 'p': 일시정지 (카메라/화면은 계속, 차량만 정지)
     if key == ord("p"):
@@ -1298,6 +1409,7 @@ def handle_keyboard_input():
     elif key == 32:
         mouse_use = not mouse_use
         if mouse_use:
+            paused = False  # SPACE 로 켜면 일시정지(P)도 함께 풀어 바로 출발
             print("\n" + "=" * 50)
             print("Motor: ENABLED")
             print("=" * 50)
@@ -1392,6 +1504,15 @@ print("=" * 50)
 dice_dets, dice_ms = [], 0.0   # [05] 마지막 주사위 검출 결과 (사이 프레임은 재사용)
 dice_stop = False              # [05] 주사위 때문에 멈춘 상태인지 (사라지면 자동 재개)
 dice_last_seen = 0.0           # [05] 마지막으로 주사위를 본 시각
+beep_schedule = []             # 삐익삐익 패턴: (시각, ON/OFF) 목록
+DICE_CONFIRM = 2               # 연속 N 번 검출되어야 진짜 주사위로 인정 (오검출 정지 방지)
+DICE_MIN_AREA = 150            # 이보다 작은 박스(px^2)는 무시
+dice_hits = 0                  # 연속 검출 횟수
+yolo_errors = 0                # 연속 추론 에러 횟수
+diag_at = 0.0                  # 마지막 진단 출력 시각
+yolo_msg, yolo_level = "", "ok"  # 화면에 표시할 YOLO 상태 (ok/warn/error)
+DICE_STOP_SEC = 2.0            # 주사위 발견 시 정지 시간(초)
+DICE_COOLDOWN = 3.0            # 다시 출발한 뒤 주사위를 무시하는 시간(초, 지나갈 시간)
 dice_waiting = False           # [05] 주사위가 사라져서 출발을 기다리는 중인지
 beep_off_at = 0.0              # [FIX-5] 부저를 끌 시각 (0 이면 꺼져 있음)
 read_fail = 0                  # [FIX-9] 연속 프레임 읽기 실패 횟수
@@ -1445,37 +1566,60 @@ try:
         read_fail = 0
 
         # [FIX-5] 논블로킹 부저 끄기
-        if beep_off_at and time.time() >= beep_off_at:
-            bot.Ctrl_BEEP_Switch(0)
-            beep_off_at = 0.0
+        _update_beep()
 
         # ⭐ [05] 주사위 검출 (ROI 선이 그려지기 전 원본 프레임 사용, N 프레임마다)
         if frame_count % ARGS.every == 0:
             t0 = time.time()
-            dice_dets = DETECTOR.predict(frame, conf=ARGS.conf)
+            try:
+                dice_dets = DETECTOR.predict(frame, conf=ARGS.conf)
+                yolo_errors = 0
+            except Exception as e:                       # 추론 에러가 나도 주행은 계속
+                dice_dets = []
+                yolo_errors += 1
+                print(f"[YOLO ERROR #{yolo_errors}] {type(e).__name__}: {e}")
+                yolo_msg, yolo_level = f"ERROR x{yolo_errors} {type(e).__name__}", "error"
+                if yolo_errors == 10:
+                    print("[YOLO ERROR] 10회 연속 실패 → 주사위 검출 없이 주행만 계속합니다")
             dice_ms = (time.time() - t0) * 1000
+            # 작은 박스(멀리 있는 잡음)는 무시
+            dice_dets = [d for d in dice_dets
+                         if d[0].lower() == "dice"
+                         and (d[2][2] - d[2][0]) * (d[2][3] - d[2][1]) >= DICE_MIN_AREA]
+            dice_hits = min(dice_hits + 1, DICE_CONFIRM) if dice_dets else 0
             if dice_dets:
-                print(f"Dice {len(dice_dets)} ({dice_ms:.0f}ms)")
-            # 주사위가 보이면 정지 + 삐익(처음 한 번), 안 보이게 되면 자동으로 자율주행 재개
-            if not ARGS.no_stop:
-                if dice_dets and not dice_stop:
-                    dice_stop = True
-                    car_stop()
-                    if mouse_use:
-                        set_led_effect(0)              # LED 바 빨강 = 주사위 정지
-                    if mouse_use:                      # 모터가 켜져 있을 때만 삐익~
-                        _beep_async(ARGS.beep)         # [FIX-5] sleep 없이 (화면/키 입력 계속)
-                    print(">>> Dice: STOP")
-                if dice_dets:
-                    dice_last_seen = time.time()       # 마지막으로 주사위를 본 시각
-                elif dice_stop:
-                    wait = ARGS.resume_delay - (time.time() - dice_last_seen)
-                    if wait <= 0:                      # 사라진 뒤 resume_delay 초가 지나면 출발
-                        dice_stop = False
-                        print(">>> GO")
-                    elif not dice_waiting:
-                        print(f">>> Clear: GO in {ARGS.resume_delay:.0f}s")
-                dice_waiting = dice_stop and not dice_dets
+                print(f"Dice {len(dice_dets)} best {max(d[1] for d in dice_dets):.2f} "
+                      f"({dice_ms:.0f}ms) hit {dice_hits}/{DICE_CONFIRM}")
+            if dice_dets:
+                yolo_msg, yolo_level = f"DICE {max(d[1] for d in dice_dets):.2f} hit {dice_hits}/{DICE_CONFIRM}", "ok"
+            elif yolo_errors == 0:
+                yolo_msg, yolo_level = f"searching... best {DETECTOR.last_max:.2f}", "ok"
+            if dice_ms > 300:
+                print(f"[YOLO SLOW] {dice_ms:.0f}ms → --every 4 처럼 늘려 보세요")
+                yolo_msg, yolo_level = f"SLOW {dice_ms:.0f}ms (use --every 4)", "warn"
+            # 진단: 안 잡히는 동안 2초마다 원인 추정 출력
+            if not dice_dets and time.time() - diag_at > 2.0:
+                diag_at = time.time()
+                sharp, bright, why, codes = diagnose_frame(frame, DETECTOR.last_max, ARGS.conf)
+                if yolo_errors == 0 and codes:
+                    yolo_msg, yolo_level = " | ".join(codes), "warn"
+                print(f"[YOLO] no dice | sharp {sharp:.0f} bright {bright:.0f} "
+                      f"best {DETECTOR.last_max:.2f}" + ("".join("\n   - " + w for w in why)))
+            # 주사위가 보이면 DICE_STOP_SEC 초 정지 + '삐익삐익' → 다시 주행
+            # (다시 출발한 뒤 DICE_COOLDOWN 초 동안은 같은 주사위로 또 멈추지 않음)
+            if (dice_hits >= DICE_CONFIRM and not ARGS.no_stop and not dice_stop
+                    and time.time() - dice_last_seen > DICE_STOP_SEC + DICE_COOLDOWN):
+                dice_stop = True
+                dice_last_seen = time.time()
+                car_stop()
+                set_led_effect(0)                  # LED 바 빨강 = 주사위 정지
+                _beep_pattern()
+                print(f">>> Dice: STOP {DICE_STOP_SEC:.0f}s + BEEP BEEP")
+
+        # 정지 시간이 끝나면 다시 주행
+        if dice_stop and time.time() - dice_last_seen >= DICE_STOP_SEC:
+            dice_stop = False
+            print(">>> GO")
 
         # 서보 모터 각도 조절 (변경 시에만)
         servo = (params["servo_1_angle"], params["servo_2_angle"])
@@ -1524,7 +1668,7 @@ try:
             start_time = time.time()
 
         # ⭐ [05] 주사위 박스를 '1. Camera + ROI' 화면에 덧그리기
-        draw_dice(views["frame"], dice_dets, dice_ms)
+        draw_dice(views["frame"], dice_dets, dice_ms)            # dice 박스만 표시 (에러/진단은 터미널)
 
         # ⭐ 4번 패널: 구역 분석 → 결정 (화살표 포함)
         analysis_panel = draw_analysis_panel(

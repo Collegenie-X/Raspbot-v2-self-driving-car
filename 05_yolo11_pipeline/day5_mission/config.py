@@ -26,7 +26,8 @@ MODEL_PATH = HERE / "models" / "best.onnx"   # 클래스: red, green, car, oo, x
 CONF = 0.45            # YOLO 신뢰도 (높이면 오검출↓, 놓침↑)
 YOLO_EVERY = 3         # 05 전용: N 프레임마다 YOLO 1번
 CAM_W, CAM_H = 320, 240
-MAX_READ_FAIL = 30     # 카메라 연속 실패 횟수 → 종료
+MAX_READ_FAIL = 30     # 카메라 연속 실패 횟수 → 카메라 다시 열기 (종료하지 않음)
+STALE_FRAME_S = 1.0    # 06 전용: 프레임이 이 시간(초) 넘게 안 오면 모터 정지
 
 # ---------- 카메라 영상 (0~100, 트랙바 "Camera image") ----------
 CAM_BRIGHTNESS = 32    # 밝기 (어두우면 ↑)
@@ -68,3 +69,5 @@ CAR_MIN_AREA = 0.03    # car 박스 면적 비율 > 이 값이면 "가까운 차
 PARK_DONE_AREA = 0.18  # OO 박스 면적 비율 ≥ 이 값이면 주차 완료
 PARK_GAIN = 10         # OO 중심 오차 → 좌우 속도 차
 XX_IGNORE_S = 3.0      # XX 삐익 후 무시 시간
+SPACE_OVERRIDE_S = 3.0 # STOP 중 SPACE → GO 후 이 시간(초) 동안 미션 무시 (같은 빨간불 · 차에 바로 다시 서지 않게)
+GREEN_TIMEOUT_S = 15.0 # 초록불을 이 시간(초) 넘게 못 보면 그냥 출발 (영원히 멈춤 방지)

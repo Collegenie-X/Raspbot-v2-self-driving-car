@@ -1,42 +1,54 @@
 # ===================================================================
-#  라즈봇 실습용 설정 — 주사위(dice) 1클래스
+#  라즈봇 실습용 설정 — 멀티 클래스 5개 (car / green / oo / red / xx)
 #  02_label.py · 03_train_export.py 가 단독으로 읽습니다 (pc/ 폴더 불필요).
 #  데이터 경로는 이 파일 옆의 data/, models/, runs/, reports/ 로 고정입니다.
+#  ⚠ classes 순서 = 라벨 번호. 순서를 바꾸지 말고, 추가는 맨 뒤에만.
+#  ⚠ 04_drive_onnx.py 는 'dice' 이름만 반응 → 멀티 클래스 행동은 new-Readme.md 8-6 참고
+#  (단일 클래스로 돌아가려면 new-Readme.md 7-3 레시피 사용)
 # ===================================================================
 
-project_name: raspbot_dice
+project_name: raspbot_multi
 
 classes:
-  - dice    # 0: 정육면체 그림이 있는 주사위
-
-# 경로는 고정: data/raw, data/labeled, data/dataset, runs/, reports/, models/ (이 폴더 기준)
+  - car      # 0: 장난감 자동차      → 정지
+  - green    # 1: 초록 신호          → 주행
+  - oo       # 2: O 표지판           → 주행
+  - red      # 3: 빨강 신호          → 정지
+  - xx       # 4: X 표지판           → 정지
 
 split:
   train: 0.7
   val: 0.2
   test: 0.1
   seed: 42
-  group_by_prefix: false   # 파일 이름이 시간(20261201-1201-22.jpg)이라 그룹 없음
+  group_by_prefix: false   # (현재 코드 미사용)
 
 train:
-  model: yolo11n.pt        # 가장 가벼운 모델 (Pi 5 실시간 추론용)
-  epochs: 50
-  imgsz: 320               # Pi 카메라 해상도(320x240)에 맞춤
+  model: yolo11n.pt        # Pi 5 실시간 추론용 가장 가벼운 모델
+  epochs: 150              # 클래스가 많을수록 오래
+  imgsz: 320               # Pi 카메라 320x240 에 맞춤 (validate/test/export 와 같게)
   batch: 16
-  device: auto             # PC: CUDA 있으면 GPU, 없으면 CPU (Mac 은 mps 지정 가능)
-  workers: 4
-  patience: 15
+  device: auto             # CUDA 있으면 GPU, 없으면 CPU (Mac 은 mps 직접 지정 가능)
+  workers: 4               # Windows 에서 멈추면 0
+  patience: 30
   seed: 42
   extra:
-    fliplr: 0.5            # 주사위는 좌우 반전해도 주사위
+    fliplr: 0.0            # 좌/우 의미가 있는 표지판 대비 (oo/xx 만이면 0.5 가능)
+    hsv_h: 0.0             # 빨강/초록 색 의미 보존
+    hsv_s: 0.3
+    hsv_v: 0.4
+    degrees: 5
+    scale: 0.5
     mosaic: 1.0
-    close_mosaic: 5
+    mixup: 0.1             # 클래스 간 구분 강화
+    close_mosaic: 15
+    cls: 0.7               # 클래스 혼동이 많을 때 분류 손실 비중 ↑ (기본 0.5)
 
 validate:
   imgsz: 320
   conf: 0.001
   iou: 0.6
-  thresholds: {map50: 0.70, map50_95: 0.40, precision: 0.70, recall: 0.70, per_class_map50_min: 0.60}
+  thresholds: {map50: 0.70, map50_95: 0.40, precision: 0.70, recall: 0.65, per_class_map50_min: 0.60}
 
 test: {split: test, imgsz: 320, conf: 0.5, match_iou: 0.5, max_failure_images: 20}
 predict: {imgsz: 320, conf: 0.5}

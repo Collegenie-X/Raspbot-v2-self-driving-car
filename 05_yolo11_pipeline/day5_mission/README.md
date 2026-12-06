@@ -374,6 +374,106 @@ flowchart LR
 
 > 라즈베리파이가 아닌 PC 에서 실행할 때도 `numpy` · `cv2` 가 설치돼 있어야 `--test` 가 import 단계를 통과합니다 (`pip install numpy opencv-python`).
 
+### 3-6. speed_test.py — 속도 정밀 측정기 (보수적)
+
+화면의 FPS 숫자 하나로는 **카메라 · 차선 · YOLO · 화면 그리기 중 어디가 느린지** 알 수 없습니다.
+`speed_test.py` 는 각 단계를 따로 여러 번 재서, 한 프레임 전체 시간과 04~07 의 최대 FPS 를 계산합니다. **모터는 움직이지 않습니다.**
+
+```bash
+python3 speed_test.py               # 기본: 카메라 3초, 실제 동시 실행 6초
+python3 speed_test.py --seconds 5   # 카메라 5초, 실제 동시 실행 10초
+```
+
+화면 설정(`SHOW_SCREEN` · `SCREEN_SCALE` · `SCREEN_PANELS`)과 `YOLO_EVERY` 는 `config.py` 를 그대로 따릅니다. 설정을 바꿔 가며 다시 재면 어떤 설정이 빠른지 비교할 수 있습니다.
+
+#### 측정 단계
+
+```mermaid
+flowchart TD
+    A["① 카메라<br/>cap.read 를 N초 동안 반복<br/>기본 설정 vs MJPG + 30fps 요청"] --> B["카메라 FPS<br/>(실제로 받은 새 프레임 수 / 초)"]
+    B --> C["② 차선 process_lane × 100"]
+    C --> D["③ YOLO detect × 30"]
+    D --> E["④-1 dashboard 만들기 × 50<br/>④-2 imshow (D.show) × 50<br/>④-3 waitKey(1) × 50"]
+    E --> F["한 프레임 전체 = ② + ④-1 + ④-2 + ④-3"]
+    F --> G["이론상 최대 FPS<br/>04 · 05 · 06/07"]
+    G --> H["⑤ 실제 동시 실행 (N×2 초)<br/>카메라 + YOLO 쓰레드 + 메인"]
+    H --> I["실제 LOOP · CAM · YOLO<br/>단계별 · 한 프레임 전체 ms"]
+```
+
+| 단계 | 무엇을 하나 | 횟수 | 결과 |
+|---|---|---|---|
+| ① 카메라 | `cap.read()` 를 N초 반복. 기본 설정과 **MJPG + 30fps 요청** 을 비교 | N초 × 2 | FPS, 영상 형식(YUYV · MJPG), MJPG 가 15% 이상 빠르면 적용 안내, 20 미만이면 조명 · 밝기 안내 |
+| ② 차선 | `D.process_lane(frame)` | 100 | ms 통계 |
+| ③ YOLO | `D.detect(det, frame)` (모델 없으면 0) | 30 | ms 통계 |
+| ④-1 | `D.dashboard(...)` 이미지 만들기 | 50 | ms 통계 |
+| ④-2 | `D.show(win, img)` = **imshow** (+ `SCREEN_SCALE` 축소) | 50 | ms 통계 |
+| ④-3 | `cv2.waitKey(1)` (창 다시 그리기 · 키 확인) | 50 | ms 통계 |
+| 합계 | **한 프레임 전체 = 차선 + dashboard + imshow + waitKey** | – | ms, 최대 FPS |
+| ⑤ 실제 | 06 · 07 처럼 쓰레드를 실제로 돌리며 새 프레임마다 ②·④ 를 끝까지 | N×2 초 | 실제 LOOP · CAM · YOLO, 단계별 · 전체 ms |
+
+②~④ 는 측정 전에 3번 먼저 돌려서 버립니다 (첫 실행의 준비 시간이 섞이지 않게).
+
+#### 왜 "보수적" 인가
+
+| 보수적 장치 | 이유 |
+|---|---|
+| 평균이 아닌 **상위 95% 시간**으로 최대 FPS 계산 | 평균은 가끔 느린 프레임을 숨깁니다. 100번 중 느린 5번 수준을 기준으로 해야 실제 주행에서 그 FPS 가 나옵니다 |
+| **imshow · waitKey 까지** 한 프레임에 포함 | 화면 표시는 생각보다 오래 걸릴 수 있고, 메인 루프가 이 시간 동안 다음 프레임을 처리하지 못합니다 |
+| 카메라 FPS 는 **실제로 받은 프레임 수**로 계산 | `cap.get(CAP_PROP_FPS)` 가 알려 주는 값(예: 30)은 카메라가 "하겠다는" 값일 뿐, 어두우면 실제로는 15 가 나옵니다 |
+| ⑤ **실제 동시 실행** | 카메라 · YOLO 쓰레드가 같은 CPU 를 나눠 쓰므로, 따로 잰 ②~④ 보다 실제로는 느려집니다. 그 영향까지 잽니다 |
+
+#### 결과 읽는 법 (출력 예시 · 숫자는 예시)
+
+```
+■ ① 카메라 (cap.read 로 새 프레임이 1초에 몇 장 오나)
+  기본 설정        :  15.0 FPS  (형식 YUYV, 카메라가 알려 준 FPS 30)
+  MJPG + 30fps 요청:  29.8 FPS  (형식 MJPG)
+  → MJPG 가 더 빠름: day5_drive.open_camera 에 같은 cap.set 2줄을 넣으면 카메라 FPS 가 올라갑니다.
+
+■ ②~④ 단계별 시간 (같은 프레임으로 반복)
+  ② 차선 process_lane    평균     4.1ms  중간     4.0  95%     5.2  최악     8.9   → 이것만 하면  192.3 FPS (95% 기준)
+  ③ YOLO detect          평균   140.2ms  ...  95%   158.0 ...
+  ④-1 dashboard 만들기    ...  95%     9.5
+  ④-2 imshow (D.show)    ...  95%     6.8
+  ④-3 waitKey(1)         ...  95%    11.2
+  ④ 화면 합계             27.5ms (95% 기준, 그리기 + imshow + waitKey)
+
+  ★ 한 프레임 전체 (차선 + 화면) = 5.2 + 27.5 = 32.7ms  → 최대 30.6 FPS
+
+■ 이론상 최대 FPS — 보수적 (단계별 95% 시간 합, 화면 그리기 포함)
+  04 (매 프레임 YOLO, 순서대로)       :   4.5 FPS
+  05 (YOLO 3프레임마다, 순서대로)     : 평균 ... FPS, YOLO 바퀴는 ... FPS 로 멈칫
+  06 · 07 (쓰레드)                   :  29.8 FPS  (카메라 29.8 와 처리 30.6 중 작은 값)
+
+■ ⑤ 실제 동시 실행 6초 (카메라 + YOLO 쓰레드 + 메인, 그리기 포함)
+  카메라  :  29.5 FPS
+  LOOP    :  24.1 FPS  (새 프레임을 그리기까지 끝낸 횟수)
+  ...
+  ★ 한 프레임 전체 ... 95% 45.0 ...
+  YOLO    :   5.8 번/초
+```
+
+| 이런 결과가 나오면 | 원인 | 해결 |
+|---|---|---|
+| ① 카메라 FPS < 20 | 어두운 조명(노출 시간 ↑) 또는 YUYV 형식 | 조명 밝게, `CAM_BRIGHTNESS` · `CAM_GAIN` ↑, MJPG 가 빠르면 `open_camera` 에 MJPG 설정 |
+| ④-2 imshow 가 큼 | 화면 이미지가 큼 | `SCREEN_PANELS = (1, 4)`, `SCREEN_SCALE = 0.5`, 주행 땐 `SHOW_SCREEN = False` |
+| ④-3 waitKey 가 큼 | 창 다시 그리기 (데스크톱 · VNC 부하) | 화면 칸 · 크기 줄이기, VNC 대신 모니터 직접 연결 |
+| ③ YOLO 가 큼 | 모델 입력 크기 · CPU | `imgsz=256` 으로 다시 export (정확도와 비교), 05 는 `YOLO_EVERY` ↑ |
+| ⑤ LOOP 가 이론값보다 많이 낮음 | YOLO 쓰레드가 CPU 를 많이 씀 | `onnx_detector.py` 의 `intra_op_num_threads` 를 줄여 메인에 코어 남기기 |
+| ⑤ 값과 07 상태바가 다름 | 07 은 미션 · 모터 · LED 까지 포함 | 07 의 `max ms` 가 ⑤ 의 95% 근처면 정상 |
+
+#### 이론상 최대 FPS 계산식
+
+| 파일 | 계산 (모두 95% ms) | 설명 |
+|---|---|---|
+| 04 | `1000 / (카메라 1장 + 차선 + 화면 + YOLO)` | 모든 일을 한 줄로 순서대로 |
+| 05 평균 | `1000 / (카메라 1장 + 차선 + 화면 + YOLO / YOLO_EVERY)` | YOLO 를 N 프레임에 한 번 |
+| 05 멈칫 | `1000 / (카메라 1장 + 차선 + 화면 + YOLO)` | YOLO 를 돌리는 바퀴 |
+| 06 · 07 | `min(카메라 FPS, 1000 / (차선 + 화면))` | YOLO 는 다른 쓰레드. 새 프레임 없이는 처리 안 함 |
+| YOLO 갱신 | `1000 / YOLO` | `found` 가 1초에 몇 번 바뀌나 (06 · 07) |
+
+> 07 상태바의 `LOOP (max ms)` 도 같은 기준(imshow · waitKey 까지 끝난 프레임만 셈)이라 ⑤ 결과와 바로 비교할 수 있습니다.
+
 ---
 
 ## 4. 함수 호출 흐름도
@@ -635,3 +735,271 @@ flowchart TB
 3. 06 에서 LOOP 가 CAM 보다 빠를 수 없는 이유는? 빨라 보였다면 무엇을 세고 있었나?
 4. YOLO FPS 가 5 일 때, 빨간불이 화면에 들어온 뒤 멈추기까지 최대 몇 초 늦을 수 있나?
 5. 실제 주행에서는 어떤 설정(화면 · 트랙바 · YOLO 빈도)이 가장 좋을까? 근거는 기록표로.
+
+---
+
+## 8. 부록 — 꼭 필요한 명령어 · 설정 모음
+
+> 프롬프트 표시: `Mac ~ %` 는 노트북(PC) 터미널, `pi@pi:~ $` 는 라즈베리파이 터미널(SSH 접속 후)입니다.
+> **어느 쪽에서 치는 명령인지** 먼저 확인하세요. (Mac 에서 `sudo` 를 치면 Mac 비밀번호를 묻습니다.)
+
+### 8-1. 리눅스 기본 명령어
+
+| 명령 | 뜻 | 예 |
+|---|---|---|
+| `pwd` | 지금 있는 폴더 경로 출력 | `pwd` → `/home/pi` |
+| `ls` / `ls -l` / `ls -a` | 폴더 안 목록 / 자세히 / 숨김 파일 포함 | `ls -l day5_mission` |
+| `cd 폴더` | 폴더 이동 (`cd ..` 위로, `cd ~` 홈, `cd -` 방금 전 폴더) | `cd ~/day5_mission` |
+| `mkdir -p 폴더` | 폴더 만들기 (중간 폴더까지) | `mkdir -p ~/captures` |
+| `cp` / `cp -r` | 파일 / 폴더 복사 | `cp config.py config_backup.py` |
+| `mv` | 이동 · 이름 바꾸기 | `mv best.onnx models/` |
+| `rm` / `rm -r` | 파일 / 폴더 삭제 (**휴지통 없음, 되돌릴 수 없음**) | `rm old.txt` |
+| `cat` / `less` / `tail -f` | 파일 내용 보기 / 넘겨 보기 / 늘어나는 로그 계속 보기 | `tail -f logs/restart.log` |
+| `nano 파일` | 터미널 편집기 (`Ctrl+O` 저장, `Enter`, `Ctrl+X` 종료) | `nano config.py` |
+| `sudo 명령` | 관리자 권한으로 실행 | `sudo reboot` |
+| `chmod +x 파일` | 실행 권한 주기 | `chmod +x run.sh` |
+| `ps aux \| grep python` | 실행 중인 파이썬 찾기 | 카메라를 다른 프로그램이 잡고 있을 때 |
+| `kill PID` / `pkill -f 이름` | 프로그램 강제 종료 | `pkill -f 06_day5_thread.py` |
+| `df -h` / `free -h` | 디스크 · 메모리 남은 양 | SD 카드가 꽉 찼는지 확인 |
+| `htop` / `top` | CPU · 메모리 사용률 실시간 (`q` 종료) | YOLO 가 CPU 를 얼마나 쓰나 |
+| `vcgencmd measure_temp` | 라즈베리파이 CPU 온도 | 80°C 넘으면 속도가 떨어짐(스로틀링) |
+| `ls /dev/video*` | 카메라 장치 확인 | `/dev/video0` 이 있어야 함 |
+| `sudo i2cdetect -y 1` | I2C 장치 확인 | Raspbot 보드는 `2b` 가 보여야 함 |
+| `history` | 지금까지 친 명령 목록 | ↑ 화살표로 이전 명령 다시 쓰기 |
+| `Tab` 키 | 파일 · 폴더 이름 자동 완성 | 한글 · 띄어쓰기 경로 실수 방지 |
+| `Ctrl+C` | 실행 중인 프로그램 멈춤 | 주행 프로그램도 안전하게 종료됨 |
+| `sudo reboot` / `sudo poweroff` | 재부팅 / 끄기 | 전원 뽑기 전에 반드시 `poweroff` |
+
+### 8-2. 파이썬 · pip
+
+| 명령 | 뜻 |
+|---|---|
+| `python3 --version` | 파이썬 버전 확인 |
+| `python3 파일.py` | 실행 (예: `python3 06_day5_thread.py`) |
+| `python3 -c "import cv2; print(cv2.__version__)"` | 라이브러리가 설치됐는지 · 버전 확인 |
+| `python3 -m venv venv` → `source venv/bin/activate` | 가상환경 만들기 → 켜기 (프롬프트 앞에 `(venv)`), `deactivate` 로 끄기 |
+| `pip install 패키지` | 설치 (예: `pip install onnxruntime`) |
+| `pip install -r requirements.txt` | 목록 파일로 한 번에 설치 (Pi 는 `requirements-pi.txt`) |
+| `pip list` / `pip show 패키지` | 설치된 목록 / 버전 · 위치 |
+| `pip install --upgrade 패키지` | 최신 버전으로 |
+
+> Raspberry Pi OS(Bookworm)는 가상환경 밖에서 `pip install` 하면 `externally-managed-environment` 오류가 납니다.
+> → 가상환경을 쓰거나 `sudo apt install python3-opencv` 처럼 apt 로 설치하세요. (`--break-system-packages` 는 시스템을 망가뜨릴 수 있어 권장하지 않음)
+
+### 8-3. 네트워크 (라즈베리파이 원격 접속)
+
+수업 기본 환경: Raspbot 이 직접 **EDU?? 핫스팟(SD 카드 번호, 비밀번호 `12345678`)** 을 켜고, 노트북을 그 Wi-Fi 에 연결합니다. 이때 Pi 주소는 **`192.168.1.11`** 입니다.
+
+```mermaid
+flowchart LR
+    PC["노트북<br/>Wi-Fi: EDU??"] -->|"ssh pi@192.168.1.11"| PI["Raspbot (Pi 5)<br/>192.168.1.11<br/>핫스팟 EDU??"]
+    PC -->|"scp 파일 pi@192.168.1.11:~/"| PI
+    PC -->|"브라우저 192.168.1.11:8888<br/>(Jupyter, 비밀번호 yahboom)"| PI
+```
+
+| 명령 (어디서) | 뜻 |
+|---|---|
+| `ssh pi@192.168.1.11` (PC) | Pi 에 원격 접속 (안 되면 `ssh pi@pi.local`). 종료는 `exit` |
+| `scp 파일 pi@192.168.1.11:~/` (PC) | PC → Pi 파일 복사 |
+| `scp -r 폴더 pi@192.168.1.11:~/` (PC) | PC → Pi 폴더 복사 (예: `day5_mission` 통째로) |
+| `scp -r pi@192.168.1.11:~/captures ./raw/` (PC) | Pi → PC 로 가져오기 (찍은 사진 등) |
+| `hostname -I` (Pi) | Pi 의 IP 주소 |
+| `ifconfig` / `ip a` (Pi) | 네트워크 장치(`wlan0`)와 IP 확인 (`ifconfig` 가 없으면 `ip a`) |
+| `ping -c 3 8.8.8.8` (Pi) | 인터넷 연결 확인 (`google.com` 도 되면 DNS 까지 정상) |
+| `nmcli dev wifi list` (Pi) | 주변 Wi-Fi 목록 |
+| `nmcli con show` (Pi) | 저장된 연결 목록 (현재 연결은 초록 / 장치 표시) |
+| `sudo nmcli con up "이름"` (Pi) | 저장된 Wi-Fi 로 전환 |
+| `sudo nano /etc/NetworkManager/system-connections/Raspbot-....nmconnection` (Pi) | 핫스팟 프로필 직접 수정 (고정 IP 등) — 수정 후 `sudo nmcli con reload` |
+| `sudo systemctl restart NetworkManager` (Pi) | 네트워크 다시 시작 |
+
+**인터넷이 필요할 때 (pip 설치 등) — Wi-Fi 간편 설정 스크립트**
+
+평소 Pi 는 EDU?? 핫스팟이라 인터넷이 없습니다. 휴대폰 핫스팟(2.4GHz)에 붙였다가, 끝나면 되돌립니다. 스크립트는 저장소의 `tools/wifi_setup.sh` 입니다.
+
+```bash
+# PC (Mac) — 노트북이 EDU?? 에 연결된 상태에서, 저장소 폴더에서
+scp tools/wifi_setup.sh pi@192.168.1.11:~/
+ssh pi@192.168.1.11
+```
+
+```bash
+# Pi
+sudo bash ~/wifi_setup.sh
+```
+
+| 메뉴 | 하는 일 |
+|---|---|
+| 1 | 주변 Wi-Fi 검색해서 추가 (처음이면 이것 → 번호 선택 → 비밀번호 → 우선순위) |
+| 2 · 3 | 저장된 Wi-Fi 목록 보기 · 지금 전환 |
+| 4 · 5 | 우선순위 바꾸기 · 삭제 |
+| 6 | 예전 `wpa_supplicant.conf` 내용 가져오기 |
+| 7 | 핫스팟(AP) 자동 시작 켜기/끄기 |
+
+> ⚠ Wi-Fi 를 바꾸면 **지금 SSH 연결이 끊깁니다.** 노트북도 같은 휴대폰 핫스팟에 연결한 뒤 `ssh pi@pi.local` 로 다시 접속하세요.
+> 수업이 끝나면 메뉴 3 으로 EDU?? (Raspbot 프로필)로 되돌립니다.
+
+### 8-4. raspi-config — hostname · 비밀번호 · 인터페이스
+
+```bash
+sudo raspi-config
+```
+
+방향키로 이동, `Enter` 선택, `Tab` 으로 `<Finish>` 이동. 메뉴 이름은 OS 버전에 따라 조금 다를 수 있습니다.
+
+| 하고 싶은 것 | 메뉴 경로 | 비고 |
+|---|---|---|
+| 비밀번호 바꾸기 | `1 System Options` → `S3 Password` | 새 비밀번호 두 번 입력 (화면에 안 보임). 명령으로는 `passwd` |
+| hostname(기기 이름) 바꾸기 | `1 System Options` → `S4 Hostname` | 영문 소문자 · 숫자 · `-` 만. 예) `raspbot-07` → 재부팅 후 `ssh pi@raspbot-07.local` |
+| Wi-Fi 국가 | `5 Localisation Options` → `L4 WLAN Country` → `KR` | 국가가 없으면 Wi-Fi 가 꺼져 있을 수 있음 |
+| 시간대 | `5 Localisation Options` → `L2 Timezone` → `Asia/Seoul` | 로그 시각이 맞게 |
+| SSH 켜기 | `3 Interface Options` → `SSH` → `Yes` | 원격 접속 |
+| VNC 켜기 | `3 Interface Options` → `VNC` → `Yes` | 원격 화면 (imshow 창 보기) |
+| I2C 켜기 | `3 Interface Options` → `I2C` → `Yes` | **Raspbot 모터 보드 필수** |
+| SD 카드 전체 사용 | `6 Advanced Options` → `A1 Expand Filesystem` | 새 SD 카드에 이미지를 구웠을 때 |
+| 적용 | `<Finish>` → 재부팅 묻으면 `Yes` (`sudo reboot`) | hostname 은 재부팅 후 적용 |
+
+> 팀마다 hostname 을 다르게 (`raspbot-01`, `raspbot-02` …) 해 두면 여러 대가 같은 망에 있어도 `ssh pi@raspbot-01.local` 로 구분해 접속할 수 있습니다.
+
+### 8-5. YOLO11 기본 함수 (Ultralytics)
+
+PC(학습) 에서는 `ultralytics`, 라즈베리파이(주행) 에서는 `onnx_detector.py`(onnxruntime) 를 씁니다.
+
+```mermaid
+flowchart LR
+    A["YOLO('yolo11n.pt')<br/>모델 불러오기"] --> B["model.train(data=data.yaml)<br/>학습 → runs/.../best.pt"]
+    B --> C["model.val()<br/>mAP · P · R"]
+    C --> D["model.predict(source)<br/>박스 · 클래스 · 점수"]
+    D --> E["model.export(format='onnx', imgsz=320)<br/>best.onnx → Pi"]
+```
+
+```python
+from ultralytics import YOLO
+
+model = YOLO("yolo11n.pt")                 # 사전학습 모델 (n < s < m < l < x : 클수록 정확 · 느림)
+
+# 학습 — data.yaml 의 train/val 경로와 클래스 이름을 읽음
+model.train(data="datasets/raspbot/data.yaml", epochs=100, imgsz=640, batch=16,
+            device="cpu", patience=30)     # 결과: runs/detect/train*/weights/best.pt
+
+model = YOLO("runs/detect/train/weights/best.pt")
+metrics = model.val(data="datasets/raspbot/data.yaml", imgsz=640)
+print(metrics.box.map50, metrics.box.map)  # mAP50, mAP50-95
+
+results = model.predict("test.jpg", imgsz=320, conf=0.5)    # source: 파일 · 폴더 · 0(카메라) · 동영상
+for r in results:
+    for b in r.boxes:
+        print(r.names[int(b.cls)], float(b.conf), b.xyxy[0].tolist())   # 이름, 점수, [x1, y1, x2, y2]
+
+model.export(format="onnx", imgsz=320)     # → best.onnx (day5_mission/models/ 에 복사)
+```
+
+| 함수 · 인자 | 뜻 |
+|---|---|
+| `YOLO(경로)` | `.pt` (학습 · 추론) 또는 `.onnx` (추론) 불러오기 |
+| `train(data, epochs, imgsz, batch, device, patience, ...)` | 학습. `patience` = N epoch 개선 없으면 조기 종료. 증강 인자(`hsv_h`, `degrees`, `fliplr`, `mosaic` ...)도 그대로 전달 |
+| `val(data, imgsz, conf, iou)` | 검증. mAP50 · mAP50-95 · Precision · Recall |
+| `predict(source, imgsz, conf, iou, save=True)` | 추론. `conf` 이하 박스 버림, `save=True` 면 박스 그린 이미지 저장 |
+| `export(format, imgsz, half)` | 변환. `onnx` (이 폴더에서 사용), `ncnn` (Pi CPU 에서 더 빠를 수 있음) |
+| 명령줄 | `yolo detect train data=data.yaml model=yolo11n.pt epochs=100 imgsz=640` / `yolo predict model=best.pt source=0` / `yolo export model=best.pt format=onnx imgsz=320` |
+
+> ⚠ **학습 `imgsz`(640) 와 Pi 추론 `imgsz`(320)** 가 다르면 작은 물체 성능이 떨어질 수 있습니다. 7단계 test 를 `imgsz: 320` 으로 해서 실제 조건으로 확인합니다.
+> 이 폴더의 `onnx_detector.py` 는 `det.predict(frame, conf=0.45)` → `[(이름, 점수, [x1, y1, x2, y2]), ...]` 로 같은 모양을 돌려줍니다.
+
+### 8-6. OpenCV 라벨링 도구 (`05_yolo11_pipeline/pc/scripts/01_label_tool.py`)
+
+추가 설치 없이 OpenCV 창에서 박스를 그려 **YOLO 형식 txt** 로 저장합니다.
+
+```bash
+cd 05_yolo11_pipeline/pc                           # scripts/ 와 config*.yaml 이 있는 폴더에서
+python scripts/01_label_tool.py                    # 처음부터
+python scripts/01_label_tool.py --only-unlabeled   # 아직 라벨 없는 이미지만
+python scripts/01_label_tool.py --config config.simple.yaml   # 다른 설정(클래스)으로
+```
+
+| 조작 | 동작 |
+|---|---|
+| 마우스 왼쪽 드래그 | 현재 클래스로 박스 그리기 |
+| 마우스 오른쪽 클릭 | 커서 아래 박스 삭제 |
+| `0`~`9` | 클래스 선택 (config 의 `classes` 순서 = 번호) |
+| `d` / `Space` · `a` | 저장 후 다음 · 이전 이미지 |
+| `f` | 아직 라벨 없는 다음 이미지로 |
+| `u` · `c` · `ESC` | 마지막 박스 취소 · 모두 지우기 · 바로 이전 동작 취소 |
+| `s` · `q` · `h` | 저장 · 저장 후 종료 · 도움말 |
+
+**저장 형식** — 이미지마다 같은 이름의 `.txt`, 한 줄에 박스 하나 (좌표는 0~1 로 정규화):
+
+```
+<class_id> <x_center> <y_center> <width> <height>
+3 0.512 0.304 0.081 0.150        ← 3 = red (classes 의 4번째)
+```
+
+- 박스 없이 저장하면 **빈 txt** = "검토 완료된 배경" 으로 학습에 쓰입니다 (오검출 줄이기).
+- `labels/classes.txt` 도 함께 기록됩니다 (다른 라벨링 툴과 호환).
+
+### 8-7. config.yaml — 멀티 설정 (학습 파이프라인)
+
+`05_yolo11_pipeline/pc/` 에는 목적별 설정 파일이 여러 개 있고, **모든 스크립트에 `--config 파일` 을 붙여 골라 씁니다.** (안 붙이면 `config.yaml`)
+
+| 파일 | 용도 | 클래스 | 데이터 폴더 |
+|---|---|---|---|
+| `config.yaml` | 실제 주행용 | `car, green, oo, red, xx` | `data/`, `datasets/raspbot`, `runs/` |
+| `config.simple.yaml` | 입문 수업 (소품 3종) | `cube, cone, ball` | `simple/...` |
+| `config.demo.yaml` | 가상 데이터로 전체 흐름 체험 (`run_pipeline.py --demo`) | `car, green, oo, red, xx` | `demo/...` |
+
+```bash
+cd 05_yolo11_pipeline/pc
+python scripts/05_train.py --config config.simple.yaml -y # 한 단계만, 묻지 않고 기본값으로
+python scripts/06_validate.py --config config.simple.yaml
+python scripts/09_export.py --config config.simple.yaml
+
+# 전체 실행기 (05_yolo11_pipeline/ 에서)
+python run_pipeline.py                                    # config.yaml 로 3~9단계 전체
+python run_pipeline.py --config config.simple.yaml        # 입문용 설정으로
+python run_pipeline.py --from train --to validate         # 일부 단계만
+python run_pipeline.py --demo                             # 가상 데이터 데모
+```
+
+> ⚠ 현재 `run_pipeline.py` 는 `05_yolo11_pipeline/scripts/` 를 찾는데, 스크립트는 `pc/scripts/` 에 있습니다. 전체 실행기가 안 되면 `pc/` 에서 단계별 스크립트를 직접 실행하세요.
+
+**설정값 정의 (`config.yaml`)**
+
+| 구역 | 키 | 기본값 | 뜻 |
+|---|---|---|---|
+| (맨 위) | `project_name` | `raspbot_yolo11` | 결과 폴더 이름 등에 쓰는 프로젝트 이름 |
+| | `classes` | `car, green, oo, red, xx` | **순서 = class_id (0, 1, 2 …).** 학습 후에는 순서를 바꾸지 말 것. 주행 쪽 `day5_mission/config.py` 의 `CLASS_NAMES` 오른쪽 값과 같은 이름이어야 함 |
+| `paths` | `raw` · `labeled` · `dataset` · `runs` · `reports` · `models` | `data/raw` … | 원본 → 라벨링 → 분할 데이터셋 → 학습 결과 → 리포트 → 최종 모델. **설정마다 폴더를 나눠** 데이터가 섞이지 않게 함 |
+| `prepare` (1단계) | `video_every_n` | 10 | 동영상에서 N 프레임마다 1장 추출 |
+| | `max_side` · `min_side` | 1280 · 160 | 너무 큰 이미지는 축소, 너무 작은 이미지는 제외 |
+| | `dedupe_hamming` | 4 | 거의 같은 사진 제거 (dHash 거리, 0 = 끄기) |
+| `split` (4단계) | `train` · `val` · `test` | 0.7 · 0.2 · 0.1 | 학습 · 검증 · 테스트 비율 |
+| | `seed` | 42 | 같은 값이면 항상 같게 나눔 |
+| | `group_by_prefix` | true | 같은 동영상 프레임은 같은 쪽으로 (데이터 누수 방지) |
+| `train` (5단계) | `model` | `yolo11n.pt` | 시작 모델 (Pi 는 n 권장) |
+| | `epochs` · `imgsz` · `batch` | 100 · 640 · 16 | 반복 횟수 · 입력 크기 · 한 번에 넣는 장수 (메모리 부족 → 8 또는 -1 자동) |
+| | `device` | `auto` | `auto` / `cpu` / `mps`(Mac) / `0`(CUDA) |
+| | `workers` · `patience` · `seed` | 4 · 30 · 42 | 데이터 로딩 프로세스 · 조기 종료 · 재현성 |
+| | `extra` | `hsv_*`, `degrees`, `translate`, `scale`, `fliplr: 0.0`, `mosaic`, `close_mosaic` | `train()` 에 그대로 전달되는 증강 값. **신호등 · O/X 는 좌우 의미가 있어 `fliplr: 0`** |
+| `validate` (6단계) | `imgsz` · `conf` · `iou` | 640 · 0.001 · 0.6 | mAP 계산 표준 (conf 를 낮게) |
+| | `thresholds` | map50 0.80, map50_95 0.50, precision 0.80, recall 0.80, per_class_map50_min 0.60 | **합격 기준** — 하나라도 미달이면 FAIL |
+| `test` (7단계) | `split` · `imgsz` · `conf` · `match_iou` | test · 320 · 0.5 · 0.5 | **라즈베리파이 운영 조건과 같게** 실사용 테스트 |
+| | `max_failure_images` | 50 | 틀린 이미지 저장 개수 |
+| `predict` (8단계) | `imgsz` · `conf` | 320 · 0.5 | 추론 설정 |
+| `export` (9단계) | `formats` · `imgsz` · `half` | `[onnx, ncnn]` · 320 · false | 배포용 변환. `best.onnx` 를 `day5_mission/models/` 로 복사 |
+
+```mermaid
+flowchart LR
+    CFG["--config 로 고른 yaml"] --> P1["1 prepare<br/>raw → labeled/images"]
+    P1 --> P2["2 라벨링<br/>01_label_tool.py"]
+    P2 --> P3["3 check<br/>라벨 점검"]
+    P3 --> P4["4 split<br/>train · val · test + data.yaml"]
+    P4 --> P5["5 train<br/>best.pt"]
+    P5 --> P6["6 validate<br/>thresholds 합격?"]
+    P6 --> P7["7 test<br/>imgsz 320 실사용"]
+    P7 --> P9["9 export<br/>best.onnx → Raspbot"]
+```
+
+**새 설정 만들기 (예: 우리 팀 표지판)**
+1. `config.simple.yaml` 을 복사해 `config.myteam.yaml` 로 저장
+2. `project_name`, `classes`(영문 소문자, 순서 확정), `paths`(모두 `myteam/...` 로) 수정
+3. `python run_pipeline.py --config config.myteam.yaml`
+4. 주행할 때는 `day5_mission/config.py` 의 `CLASS_NAMES` 오른쪽 값을 새 클래스 이름으로 맞추기

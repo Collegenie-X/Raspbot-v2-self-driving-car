@@ -469,3 +469,5 @@ classes:
 ### 4. 이름만 dice 인 부분
 
 - zip 파일 이름(`dice_model_*.zip`), 변수명, 화면 글자 "Dice" 는 동작과 상관없습니다.
+
+> 📗 **체계 정리판:** 파일별 역할·함수·변수, config.yaml 해설, 단일/멀티 클래스 제작, 성능 향상 레시피는 [new-Readme.md](new-Readme.md) 에 있습니다.

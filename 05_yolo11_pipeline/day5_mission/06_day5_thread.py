@@ -65,6 +65,7 @@
   실행:  python3 06_day5_thread.py
   키  :  SPACE 출발/정지 (처음엔 정지 상태), L LED 바 ON/OFF, ESC 종료, Ctrl+C 도 안전하게 종료
 """
+import os
 import threading
 import time
 
@@ -286,7 +287,7 @@ def main():
     한 바퀴에서 오류가 나도 모터만 세우고 계속, 키는 매 바퀴 확인. ESC 면 stop_event → join → shutdown.
     사용: threading.Thread, lock, stop_event, D.apply_settings · process_lane · report, mission, act, handle_key
     """
-    win = "Day5 thread"
+    win = os.path.basename(__file__)          # 창 이름 = 파일 이름
     det = D.load_detector()
     cap = D.open_camera()
     shared["cap"] = cap
@@ -346,8 +347,8 @@ def main():
                 fps, t_prev = 1.0 / max(now - t_prev, 1e-3), now   # 메인 루프 FPS (YOLO 속도 아님)
                 E.step("dashboard")
                 E.status["why"] = why(time.time()) if S["motor_on"] else "PAUSED - press SPACE to go"
-                cv2.imshow(win, D.dashboard(frame, views, boxes, direction, sums,
-                                            action, S["motor_on"], fps, S["led_on"]))
+                D.show(win, D.dashboard(frame, views, boxes, direction, sums,
+                                         action, S["motor_on"], fps, S["led_on"]))
                 E.step("waitKey")
                 key = E.read_key(1)
             except Exception as e:                         # ★ 어떤 오류든: 정지 + 출력 + 계속

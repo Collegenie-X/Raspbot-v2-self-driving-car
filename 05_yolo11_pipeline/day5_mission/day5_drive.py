@@ -107,7 +107,9 @@ class SafeBot:
 bot = SafeBot()
 
 PANEL_W, PANEL_H = 320, 240                          # 대시보드 한 칸 크기
-REQUIRED_CLASSES = ("red", "green", "car", "oo", "xx")  # 미션에 필요한 YOLO 클래스
+# ★ 클래스 이름은 config.CLASS_NAMES 에서 관리 (역할 → 내 모델의 클래스 이름)
+REQUIRED_CLASSES = tuple(str(n).lower() for n in C.CLASS_NAMES.values())          # 모델 이름 (화면 · 검사용)
+ROLE_OF = {str(n).lower(): role for role, n in C.CLASS_NAMES.items()}             # 모델 이름 → 역할 이름
 
 
 
@@ -359,11 +361,12 @@ def detect(det, frame):
     for name, score, (x1, y1, x2, y2) in results:
         if not all(np.isfinite((x1, y1, x2, y2))) or x2 <= x1 or y2 <= y1:
             continue                      # 이상한 박스는 버림
-        name = str(name).lower()
+        name = str(name).lower()          # 모델 이름 (박스 · 화면에 표시)
+        role = ROLE_OF.get(name, name)    # ★ 역할 이름 (미션 판단용: red, green, car, oo, xx)
         area = (x2 - x1) * (y2 - y1) / (w * h)
         cx = ((x1 + x2) / 2 / w) * 2 - 1
-        if name not in found or area > found[name][0]:
-            found[name] = (area, cx)
+        if role not in found or area > found[role][0]:
+            found[role] = (area, cx)
         boxes.append((name, score, (x1, y1, x2, y2)))
     return found, boxes
 
@@ -407,6 +410,8 @@ def open_window(name):
     흐름: 04/05/06 main 준비 단계에서 부른다. imshow 에 맡기면 06 에서 창이 작게 뜰 수 있다.
     사용: cv2.namedWindow, cv2.moveWindow
     """
+    if not C.SHOW_SCREEN:                 # 화면 끔 → 창을 만들지 않음
+        return
     cv2.namedWindow(name, cv2.WINDOW_AUTOSIZE | cv2.WINDOW_GUI_NORMAL)
     cv2.moveWindow(name, 0, 0)
 
@@ -417,6 +422,9 @@ def open_settings():
     사용: settings_panel.SettingsPanel, SETTINGS_ITEMS, cv2.resizeWindow · moveWindow
     """
     global _panel_obj
+    if not C.USE_TRACKBAR:                # ★ 트랙바 끔 → 창 없음, config.py 값으로 고정
+        E.notice("Trackbar OFF -> using config.py values (USE_TRACKBAR = True to tune)")
+        return
     from settings_panel import SettingsPanel
     items = []
     for it in SETTINGS_ITEMS:
@@ -503,8 +511,8 @@ def set_led(action, led_on):
 # =====================================================================
 # 6. 대시보드 — 1 카메라 · 2 Bird's-eye · 3 RGB gray · 4 분석 + 상태바
 # =====================================================================
-BOX_COLOR = {"red": (0, 0, 255), "green": (0, 220, 0), "car": (255, 120, 0),
-             "oo": (0, 255, 255), "xx": (255, 0, 255), "dice": (0, 0, 255)}
+BOX_COLOR = {str(n).lower(): C.CLASS_COLORS.get(role, (255, 255, 255))     # 모델 이름 → 박스 색
+             for role, n in C.CLASS_NAMES.items()}
 _FONT = cv2.FONT_HERSHEY_SIMPLEX
 _GREEN, _YELLOW, _RED = (0, 220, 0), (0, 220, 255), (0, 0, 255)
 _WHITE, _GRAY, _DARK = (255, 255, 255), (130, 130, 130), (70, 70, 70)
@@ -626,9 +634,10 @@ def analysis_panel(mask, direction, sums, boxes, frame_size):
         if name in rows:
             score, area = rows[name]
             color = BOX_COLOR.get(name, _WHITE)
-            if name == "car":
+            role = ROLE_OF.get(name, name)
+            if role == "car":
                 note = "near -> STOP" if area > C.CAR_MIN_AREA else "far (ignore)"
-            elif name == "oo":
+            elif role == "oo":
                 note = f"park {min(area / C.PARK_DONE_AREA, 1):.0%}"
             else:
                 note = f"area {area:.1%}"
@@ -641,8 +650,10 @@ def analysis_panel(mask, direction, sums, boxes, frame_size):
     return img
 
 
-def dashboard(frame, views, boxes, direction, sums, action, motor_on, fps, led_on=False):
+def dashboard(frame, views, boxes, direction, sums, action, motor_on, fps, led_on=False, panels=None, fps_text=None):
     """2x2 대시보드 + 상태바를 한 장의 이미지로 만들어 돌려준다.
+    fps_text: 주면 "FPS 14.0" 대신 이 글자를 상태바에 표시 (07: "LOOP 15.0 CAM 15.0 YOLO 6.1").
+    panels: 보여 줄 화면 번호. 안 주면 config.SCREEN_PANELS (예: (1, 4) → 1번 · 4번만 한 줄로).
     흐름: 04 의 show · 05/06 의 main 이 매 프레임 부르고, 결과를 cv2.imshow 로 띄운다.
     사용: _panel, analysis_panel, cv2.polylines · rectangle · putText, np.hstack · vstack
     """
@@ -665,20 +676,41 @@ def dashboard(frame, views, boxes, direction, sums, action, motor_on, fps, led_o
 
     analysis = analysis_panel(views["mask"], direction, sums, boxes, (frame.shape[1], frame.shape[0]))
 
-    top = np.hstack([_panel(cam, "1. Camera + ROI + YOLO"), _panel(views["bird"], "2. Bird's-eye view")])
-    bot_row = np.hstack([_panel(views["gray"], "3. RGB weighted gray"), _panel(analysis, "4. Lane % + YOLO detect")])
+    if panels is None:
+        panels = C.SCREEN_PANELS
+    makers = {1: lambda: _panel(cam, "1. Camera + ROI + YOLO"),
+              2: lambda: _panel(views["bird"], "2. Bird's-eye view"),
+              3: lambda: _panel(views["gray"], "3. RGB weighted gray"),
+              4: lambda: _panel(analysis, "4. Lane % + YOLO detect")}
+    shown = [makers[n]() for n in panels if n in makers] or [makers[1]()]
+    if len(shown) == 4:                                  # 2x2
+        body = np.vstack([np.hstack(shown[:2]), np.hstack(shown[2:])])
+    else:                                                # 1~3개 → 한 줄
+        body = np.hstack(shown)
+    W = body.shape[1]
 
     # 상태바: GO 초록 / STOP 빨강 / PARK 노랑 / PAUSE 회색
-    bar = np.full((40, PANEL_W * 2, 3), 15, np.uint8)
+    bar = np.full((40, W, 3), 15, np.uint8)
     color = {"GO": (0, 220, 0), "STOP": (0, 0, 255), "PARK": (0, 255, 255)}.get(action, (160, 160, 160))
     cv2.putText(bar, f"{action}", (10, 28), _FONT, 0.8, color, 2)
     if E.status["why"]:                     # 왜 멈췄는지 (예: WAIT GREEN 12s, PARKED)
-        bar = np.vstack([bar, np.full((22, PANEL_W * 2, 3), 15, np.uint8)])
+        bar = np.vstack([bar, np.full((22, W, 3), 15, np.uint8)])
         cv2.putText(bar, E.status["why"][:80], (10, 56), _FONT, 0.45, (0, 220, 255), 1)
-    cv2.putText(bar, f"MOTOR {'ON' if motor_on else 'OFF'}  LED {'ON' if led_on else 'OFF'}  FPS {fps:.1f}"
-                     f" | SPACE go/stop  L led  ESC quit",
+    cv2.putText(bar, f"MOTOR {'ON' if motor_on else 'OFF'}  LED {'ON' if led_on else 'OFF'}  {fps_text or f'FPS {fps:.1f}'}"
+                     + ("" if fps_text else " | SPACE go/stop  L led  ESC quit"),   # 글자가 길면 키 안내 생략
                 (120, 26), _FONT, 0.42, (200, 200, 200), 1)
     if E.last_msg["text"] and time.time() - E.last_msg["t"] < 5.0:   # 최근 5초 안의 오류 → 빨간 글씨
         bar[:] = (0, 0, 60)
         cv2.putText(bar, E.last_msg["text"], (10, 26), _FONT, 0.42, (80, 80, 255), 1)
-    return np.vstack([top, bot_row, bar])
+    return np.vstack([body, bar])
+
+
+def show(win, img):
+    """대시보드를 화면에 띄운다. config 의 SHOW_SCREEN(끄기) · SCREEN_SCALE(크기) 를 따른다.
+    흐름: 04/05/06/07 이 cv2.imshow 대신 부른다.
+    """
+    if not C.SHOW_SCREEN:
+        return
+    if C.SCREEN_SCALE != 1.0:
+        img = cv2.resize(img, None, fx=C.SCREEN_SCALE, fy=C.SCREEN_SCALE, interpolation=cv2.INTER_AREA)
+    cv2.imshow(win, img)

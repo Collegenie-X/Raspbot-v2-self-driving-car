@@ -74,6 +74,7 @@
   키  :  SPACE 출발/정지 (처음엔 정지 상태 = 화면만 보며 튜닝), L LED 바 ON/OFF,
          ESC 종료, Ctrl+C 도 안전하게 종료
 """
+import os
 import time
 
 import cv2
@@ -237,7 +238,7 @@ def main():
     한 바퀴에서 오류가 나도 모터만 세우고 계속 돈다. 키는 매 바퀴 확인. ESC / Ctrl+C 일 때만 끝나고 shutdown 으로 정리.
     사용: D.load_detector · open_camera · reopen_camera · apply_settings · process_lane · detect · report, mission, act, handle_key
     """
-    win = "Day5 basic"
+    win = os.path.basename(__file__)          # 창 이름 = 파일 이름
     det = D.load_detector()               # 실패하면 이유 출력 후 종료
     cap = D.open_camera()
     D.init_servo()
@@ -306,8 +307,8 @@ def main():
                 fps, t_prev = 1.0 / max(now - t_prev, 1e-3), now
                 E.step("dashboard")
                 E.status["why"] = why(time.time()) if S["motor_on"] else "PAUSED - press SPACE to go"
-                cv2.imshow(win, D.dashboard(frame, views, boxes, direction, sums,
-                                            action, S["motor_on"], fps, S["led_on"]))
+                D.show(win, D.dashboard(frame, views, boxes, direction, sums,
+                                         action, S["motor_on"], fps, S["led_on"]))
                 E.step("waitKey")
                 key = E.read_key(1)
             except Exception as e:                    # ★ 어떤 오류든: 정지 + 출력 + 계속

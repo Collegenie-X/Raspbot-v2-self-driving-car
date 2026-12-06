@@ -27,6 +27,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+import config as C
+
 # ---------- 로그 파일 ----------
 LOG_DIR = Path(__file__).resolve().parent / "logs"
 try:
@@ -130,6 +132,8 @@ def notice(text):
 
 def message_screen(win, text):
     """카메라 프레임이 없을 때 검은 화면에 메시지를 띄운다 (창이 멈춘 것처럼 보이지 않게)."""
+    if not getattr(C, "SHOW_SCREEN", True):   # 화면 끔 → 터미널 출력만
+        return
     img = np.zeros((PANEL_H * 2 + 40, PANEL_W * 2, 3), np.uint8)
     cv2.putText(img, text[:60], (10, PANEL_H), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255), 1)
     cv2.putText(img, "Still running - SPACE go/stop, ESC quit", (10, PANEL_H + 30),

@@ -48,6 +48,7 @@
   키  :  SPACE 출발/정지 (정지 상태로 시작, 누를 때마다 토글), ESC 종료
          ★ STOP(빨간불 · 차 · 주차 완료) 중 SPACE → 바로 GO, SPACE_OVERRIDE_S 초 동안 미션 무시
 """
+import os
 import time
 
 import cv2
@@ -56,7 +57,7 @@ import config as C
 import day5_drive as D
 import safety as E                      # 오류 · 멈춤 체크 · 로그 · 키 입력 (safety.py)                  # 모터 · 차선 · 트랙바 · 대시보드 함수를 빌려 씀
 
-WIN = "Mission basic"                   # 대시보드 창 이름
+WIN = os.path.basename(__file__)          # 창 이름 = 파일 이름
 
 
 def beep():
@@ -74,7 +75,7 @@ def show(frame, boxes, action, running):
     사용: D.process_lane → D.dashboard → cv2.imshow → cv2.waitKey
     """
     direction, views, sums = D.process_lane(frame)
-    cv2.imshow(WIN, D.dashboard(frame, views, boxes, direction, sums, action, running, 0.0))
+    D.show(WIN, D.dashboard(frame, views, boxes, direction, sums, action, running, 0.0))
     return E.read_key(1), direction
 
 
@@ -136,7 +137,7 @@ def main():
     cap = D.open_camera()               # 카메라가 없어도 종료하지 않음 (루프에서 다시 엶)
     D.init_servo()
     D.open_window(WIN)                  # 대시보드 창 (원래 크기)
-    D.open_settings()                   # 주행 튜닝용 트랙바 창
+    D.open_settings()                   # 트랙바 창 (config.USE_TRACKBAR = False 면 안 뜸)
     running = False                     # 정지 상태로 시작
     parked = False                      # 주차 완료 → SPACE 로 다시 출발할 때까지 정지
     read_fail = 0

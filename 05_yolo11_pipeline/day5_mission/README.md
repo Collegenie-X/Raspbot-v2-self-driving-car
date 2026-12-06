@@ -835,6 +835,9 @@ sudo bash ~/wifi_setup.sh
 | 6 | 예전 `wpa_supplicant.conf` 내용 가져오기 |
 | 7 | 핫스팟(AP) 자동 시작 켜기/끄기 |
 
+메뉴 없이 명령줄로도 됩니다: `status` (상태) · `list` (목록) · `add "SSID" "비밀번호" [우선순위]` (저장만, 연결 유지) · `connect "프로필이름"` (지금 전환) · `delete "프로필이름"` · `import` · `help`
+예) `sudo bash ~/wifi_setup.sh status`  — 자세한 설명은 [`raspbot/README.md` 부록 E](../raspbot/README.md#e-wi-fi-설정--toolswifi_setupsh)
+
 > ⚠ Wi-Fi 를 바꾸면 **지금 SSH 연결이 끊깁니다.** 노트북도 같은 휴대폰 핫스팟에 연결한 뒤 `ssh pi@pi.local` 로 다시 접속하세요.
 > 수업이 끝나면 메뉴 3 으로 EDU?? (Raspbot 프로필)로 되돌립니다.
 
@@ -1004,373 +1007,227 @@ flowchart LR
 3. `python run_pipeline.py --config config.myteam.yaml`
 4. 주행할 때는 `day5_mission/config.py` 의 `CLASS_NAMES` 오른쪽 값을 새 클래스 이름으로 맞추기
 
-### 8-8. OpenCV 이미지 · 카메라 주요 함수 (`import cv2`)
+### 8-8. OpenCV 기본 함수 — 이 폴더 코드에서 실제로 쓰는 것만 (`import cv2`)
 
-이 폴더의 주행 코드(`day5_drive.py` 등)에서 실제로 쓰는 함수 위주로 정리했습니다. **★ = 이 폴더 코드에서 사용.**
+이 폴더의 `.py` 파일에서 **실제로 호출하는 OpenCV 함수만** 모았습니다 (총 약 30개).
+각 함수 옆의 `파일:줄` 을 열어 보면 실제로 어떻게 쓰는지 바로 확인할 수 있습니다.
 
 ```mermaid
 flowchart LR
-    A["cv2.VideoCapture(0)<br/>카메라 열기"] --> B["cap.read()<br/>frame (BGR)"]
-    B --> C["resize · cvtColor<br/>크기 · 색 공간"]
-    C --> D["inRange · threshold<br/>흰 차선 마스크"]
-    D --> E["morphologyEx<br/>잡음 제거"]
-    E --> F["warpPerspective<br/>버드아이 뷰"]
-    F --> G["putText · rectangle<br/>대시보드 그리기"]
-    G --> H["imshow + waitKey(1)<br/>화면 표시 · 키 입력"]
+    A["① VideoCapture · read<br/>카메라 한 장 (BGR)"] --> B["② warpPerspective<br/>위에서 본 화면 (bird)"]
+    B --> C["② addWeighted<br/>가중 흑백 (gray)"]
+    B --> D["② cvtColor → inRange<br/>빨간 선"]
+    C --> E["② threshold<br/>밝은 선"]
+    D --> F["② bitwise_or → morphologyEx<br/>선 마스크 (mask)"]
+    E --> F
+    F --> G["④ rectangle · putText · line ...<br/>대시보드 그리기"]
+    G --> H["⑤ imshow + waitKey(1)<br/>화면 표시 · 키 입력"]
 ```
 
-#### ① 카메라 (`VideoCapture`)
-
-```python
-import cv2
-
-cap = cv2.VideoCapture(0)                          # 0 = 첫 번째 카메라 (/dev/video0). 동영상 파일 경로도 가능
-cap.set(cv2.CAP_PROP_FRAME_WIDTH, 320)             # 요청한 값 — 카메라가 지원하지 않으면 무시될 수 있음
-cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 240)
-cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)                # 버퍼 1장 → 지연(lag) 줄이기
-cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))   # USB 카메라 FPS 올리기
-
-if not cap.isOpened():
-    print("카메라를 열 수 없음")
-
-ok, frame = cap.read()                             # ok=False 면 프레임 없음 (끊김 · 파일 끝)
-print(frame.shape)                                 # (높이, 너비, 3)  ← 순서 주의: H, W
-print(cap.get(cv2.CAP_PROP_FPS))                   # 실제 적용된 값 확인은 get 으로
-
-cap.release()                                      # 끝낼 때 반드시 해제 (안 하면 다음 실행에서 카메라 busy)
-```
-
-| 함수 · 속성 | 인풋 | 아웃풋 · 뜻 |
+| 묶음 | 함수 | 어디서 쓰나 |
 |---|---|---|
-| ★ `cv2.VideoCapture(src)` | 카메라 번호 `0` · 파일 경로 · URL | 캡처 객체 `cap` |
-| `cap.isOpened()` | — | `True` / `False` (열렸는지) |
-| ★ `cap.read()` | — | `(ok, frame)` — `frame` 은 BGR `numpy` 배열 `(H, W, 3)` |
-| ★ `cap.set(속성, 값)` | `CAP_PROP_*`, 값 | 성공 여부 (`True` 여도 실제 적용은 `get` 으로 확인) |
-| `cap.get(속성)` | `CAP_PROP_*` | 현재 값 (float) |
-| `cap.grab()` · `cap.retrieve()` | — | `read()` 를 둘로 나눈 것 (버퍼 비우기용으로 `grab()` 만 여러 번) |
-| `cap.release()` | — | 카메라 해제 |
-| ★ `CAP_PROP_FRAME_WIDTH` · `HEIGHT` | | 해상도 |
-| ★ `CAP_PROP_FPS` | | 초당 프레임 |
-| ★ `CAP_PROP_BUFFERSIZE` | | 내부 버퍼 장수 (1 = 최신 프레임 위주) |
-| ★ `CAP_PROP_FOURCC` | | 압축 형식 (`MJPG` / `YUYV`) |
-| ★ `CAP_PROP_BRIGHTNESS` · `CONTRAST` · `SATURATION` · `GAIN` | | 밝기 · 대비 · 채도 · 게인 (값 범위는 카메라마다 다름) |
-| `CAP_PROP_AUTO_EXPOSURE` · `EXPOSURE` | | 자동 노출 끄고 노출 고정 (조명 바뀌는 교실에서 차선 안정) |
-| `cv2.VideoWriter(파일, fourcc, fps, (W, H))` | | 동영상 저장. `writer.write(frame)` → `writer.release()` |
+| ① 카메라 | `VideoCapture` · `read` · `set` · `get` · `isOpened` · `release` | `day5_drive.py` `open_camera` · `reopen_camera` · `apply_camera`, `speed_test.py` |
+| ② 차선 처리 | `getPerspectiveTransform` · `warpPerspective` · `addWeighted` · `cvtColor` · `inRange` · `threshold` · `bitwise_or` · `morphologyEx` | `day5_drive.py` `process_lane` · `weighted_gray` · `line_mask` |
+| ③ 크기 · 여백 | `resize` · `copyMakeBorder` | `day5_drive.py` `_panel` · `show`, `onnx_detector.py` `predict` |
+| ④ 그리기 | `rectangle` · `putText` · `getTextSize` · `line` · `circle` · `arrowedLine` · `polylines` · `fillPoly` | `day5_drive.py` `_panel` · `analysis_panel` · `dashboard` |
+| ⑤ 창 · 키 | `namedWindow` · `moveWindow` · `resizeWindow` · `imshow` · `waitKey` · `destroyAllWindows` · `createTrackbar` · `getTrackbarPos` · `setTrackbarPos` | `day5_drive.py` `open_window` · `show`, `safety.py` `read_key`, `settings_panel.py` |
 
-> ⚠ 카메라가 안 열리면: ① 다른 프로그램(이전 실행)이 잡고 있는지 `ps aux | grep python` ② 번호 바꿔보기 `VideoCapture(1)` ③ `ls /dev/video*` 로 장치 확인.
+---
 
-#### ② 이미지 파일 · 화면 창
+#### ① 카메라 — `cv2.VideoCapture`
 
 ```python
-img = cv2.imread("test.jpg")                       # 없는 파일이면 None (에러 아님!) → 꼭 확인
-if img is None:
-    raise FileNotFoundError("test.jpg")
-cv2.imwrite("out.jpg", img)                        # 확장자로 형식 결정 (.jpg · .png)
+# day5_drive.py  open_camera()  (줄 210~)
+cap = cv2.VideoCapture(0)                          # 0 = 첫 번째 카메라 (/dev/video0)
+cap.set(cv2.CAP_PROP_FRAME_WIDTH,  C.CAM_W)        # 해상도 요청 (지원 안 하면 무시될 수 있음)
+cap.set(cv2.CAP_PROP_FRAME_HEIGHT, C.CAM_H)
+cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)                # 버퍼 1장 → 오래된 프레임이 쌓이지 않게 (지연 ↓)
+if not cap.isOpened():                             # 열렸는지 확인
+    ...
+ok, frame = cap.read()                             # ok=False 면 프레임 없음 → 다시 시도
+print(frame.shape)                                 # (높이, 너비, 3)  ← H 가 먼저!
 
-cv2.namedWindow("view", cv2.WINDOW_NORMAL)         # 크기 조절 가능한 창
-cv2.resizeWindow("view", 640, 480)
-cv2.moveWindow("view", 0, 0)
-cv2.imshow("view", img)
-key = cv2.waitKey(1) & 0xFF                        # 1ms 기다리며 창 다시 그리기 + 키 읽기
-if key == ord("q"):
-    pass
-cv2.destroyAllWindows()
+cap.release()                                      # 끝낼 때 / 다시 열기 전에 반드시 해제
+```
+
+| 함수 · 속성 | 인풋 | 아웃풋 · 뜻 | 이 폴더 |
+|---|---|---|---|
+| `cv2.VideoCapture(0)` | 카메라 번호 | 캡처 객체 `cap` | `day5_drive.py:215` |
+| `cap.read()` | — | `(ok, frame)` · `frame` 은 BGR `numpy` 배열 `(H, W, 3)` | `05_day5_basic.py:263` |
+| `cap.set(속성, 값)` | `CAP_PROP_*`, 값 | 성공 여부 (실제 적용은 `get` 으로 확인) | `day5_drive.py:217` |
+| `cap.get(속성)` | `CAP_PROP_*` | 현재 값 (float) | `speed_test.py:79` |
+| `cap.isOpened()` | — | `True` / `False` | `day5_drive.py:220` |
+| `cap.release()` | — | 카메라 해제 | `day5_drive.py:139` |
+
+| `CAP_PROP_*` 속성 | 뜻 | 이 폴더 |
+|---|---|---|
+| `FRAME_WIDTH` · `FRAME_HEIGHT` | 해상도 (`config.py` 의 `CAM_W` · `CAM_H`) | `open_camera` |
+| `BUFFERSIZE` | 내부 버퍼 장수 (1 = 최신 프레임 위주) | `open_camera` |
+| `BRIGHTNESS` · `CONTRAST` · `SATURATION` · `GAIN` | 밝기 · 대비 · 채도 · 감도 (트랙바 값 → 카메라) | `apply_camera` |
+| `FOURCC` · `FPS` | 압축 형식(`MJPG`) · 초당 프레임 — 속도 측정용 | `speed_test.py:95` |
+
+> ⚠ 카메라가 안 열리면: ① 이전 실행이 아직 잡고 있는지 `ps aux | grep python` ② `ls /dev/video*` 로 장치 확인.
+> 이 폴더 코드는 읽기가 연속 실패하면 `reopen_camera()` 가 `release → VideoCapture(0)` 로 다시 엽니다.
+
+---
+
+#### ② 차선 처리 — `process_lane` 안의 함수들 (`day5_drive.py:283~322`)
+
+```python
+# (1) 원근 변환: 사다리꼴 ROI → 위에서 본 직사각형 (버드아이 뷰)
+src = roi_points(w, h)                                         # 사다리꼴 꼭짓점 4개 (float32)
+dst = np.float32([[0, PANEL_H], [PANEL_W, PANEL_H], [PANEL_W, 0], [0, 0]])
+M = cv2.getPerspectiveTransform(src, dst)                      # 3x3 변환 행렬
+bird = cv2.warpPerspective(frame, M, (PANEL_W, PANEL_H))       # 출력 크기는 (W, H)
+
+# (2) 가중 흑백: R·G·B 비율을 직접 정해서 섞기 (빛 반사 줄이기)  — weighted_gray()
+rg   = cv2.addWeighted(bird[:, :, 2], r, bird[:, :, 1], g, 0)  # R*r + G*g   (BGR 이라 2=R, 1=G, 0=B)
+gray = cv2.addWeighted(rg, 1.0, bird[:, :, 0], b, 0)           # + B*b
+
+# (3) 선 마스크: 빨간 선(HSV) + 밝은 선(흑백) 합치기 — line_mask()
+hsv = cv2.cvtColor(bird, cv2.COLOR_BGR2HSV)
+red = cv2.inRange(hsv, (0, 70, 50), (10, 255, 255)) | cv2.inRange(hsv, (170, 70, 50), (180, 255, 255))
+_, bright = cv2.threshold(gray, 기준값, 255, cv2.THRESH_BINARY) # 기준값 이상 = 255(흰색)
+mask = cv2.bitwise_or(red, bright)                              # 둘 중 하나라도 선이면 255
+
+# (4) 잡음 정리
+k = np.ones((3, 3), np.uint8)
+mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, k)               # 끊긴 선 · 구멍 메우기
+mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN,  k)               # 작은 점 잡음 지우기
 ```
 
 | 함수 | 인풋 | 아웃풋 · 뜻 |
 |---|---|---|
-| `cv2.imread(경로, flag)` | 경로, `IMREAD_COLOR` / `IMREAD_GRAYSCALE` | 이미지 배열 또는 **`None`** |
-| `cv2.imwrite(경로, img)` | 경로, 이미지 | `True` / `False` |
-| ★ `cv2.namedWindow(이름, flag)` | `WINDOW_NORMAL` · `WINDOW_AUTOSIZE` · `WINDOW_GUI_NORMAL` | 창 만들기 |
-| ★ `cv2.resizeWindow` · `cv2.moveWindow` | 이름, 크기 / 위치 | 창 크기 · 위치 |
-| ★ `cv2.imshow(이름, img)` | | 창에 표시 (**`waitKey` 없으면 화면이 안 바뀜**) |
-| ★ `cv2.waitKey(ms)` | 0 = 무한 대기, 1 = 1ms | 눌린 키 코드 (`-1` = 없음). `& 0xFF` 후 `ord('q')` 와 비교 |
-| ★ `cv2.destroyAllWindows()` | | 모든 창 닫기 |
-| ★ `cv2.createTrackbar` · `getTrackbarPos` · `setTrackbarPos` | 이름, 창, 초기값, 최대값, 콜백 | 슬라이더로 임계값 실시간 조절 |
+| `cv2.getPerspectiveTransform(src, dst)` | 점 4개씩 (**`float32`**) | 3×3 행렬 `M` |
+| `cv2.warpPerspective(img, M, (W, H))` | 이미지, 행렬, 출력 크기 | 원근 변환된 이미지 (버드아이 뷰) |
+| `cv2.addWeighted(a, α, b, β, γ)` | 같은 크기 · 같은 자료형 이미지 2장 | `a·α + b·β + γ` (255 넘으면 255 로 잘림). 여기서는 **채널 섞기**, 보통은 반투명 겹치기 |
+| `cv2.cvtColor(img, code)` | `COLOR_BGR2HSV` · `COLOR_GRAY2BGR` | 색 공간 변환 (OpenCV 기본은 **BGR**) |
+| `cv2.inRange(img, 하한, 상한)` | HSV: H 0~179, S · V 0~255 | 범위 안 = 255, 밖 = 0 마스크. 빨강은 H 가 0 근처와 179 근처 **두 구간**이라 2번 부름 |
+| `cv2.threshold(gray, 기준, 255, THRESH_BINARY)` | 1채널 이미지 | `(기준값, 이진 이미지)` — 앞의 값은 `_` 로 버림 |
+| `cv2.bitwise_or(a, b)` | 마스크 2장 | 합집합 (`a \| b` 와 같음) |
+| `cv2.morphologyEx(mask, op, kernel)` | `MORPH_CLOSE` · `MORPH_OPEN`, 커널 | 정리된 마스크. 커널이 클수록 강하게 (대신 가는 선도 사라짐) |
 
-> 💡 SSH 로 접속해 화면이 없는 Pi 에서 `imshow` 를 부르면 에러가 납니다 → `config.py` 의 `SHOW_SCREEN = False` 로 끄거나, VNC / 모니터 연결 상태에서 실행하세요.
+> 💡 그 다음 `decide_direction(mask)` 는 OpenCV 가 아니라 **numpy** 로 마스크를 왼쪽 · 가운데 · 오른쪽 3칸으로 나눠 흰 픽셀 합을 비교합니다.
 
-#### ③ 이미지 변환 · 차선 처리
+---
+
+#### ③ 크기 · 여백 — `cv2.resize` · `cv2.copyMakeBorder`
 
 ```python
-small = cv2.resize(frame, (320, 240), interpolation=cv2.INTER_AREA)   # (W, H) 순서! 줄일 때 INTER_AREA
-gray  = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-hsv   = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+# (1) 정해진 크기로 — day5_drive.py _panel()
+p = cv2.resize(img, (PANEL_W, PANEL_H))                         # ★ (너비, 높이) 순서
 
-_, binary = cv2.threshold(gray, 180, 255, cv2.THRESH_BINARY)          # 밝기 180 이상 = 흰색
-white = cv2.inRange(hsv, (0, 0, 180), (180, 40, 255))                 # HSV 범위 안 = 255
-mask  = cv2.bitwise_or(binary, white)
+# (2) 배율로 — day5_drive.py show()  (config 의 SCREEN_SCALE)
+img = cv2.resize(img, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
 
-kernel = np.ones((3, 3), np.uint8)
-mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN,  kernel)                # 작은 점 잡음 제거
-mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)                # 끊긴 차선 메우기
-
-src = np.float32([[60, 140], [260, 140], [320, 240], [0, 240]])       # 사다리꼴 (원본)
-dst = np.float32([[0, 0], [320, 0], [320, 240], [0, 240]])            # 직사각형 (위에서 본 모습)
-M = cv2.getPerspectiveTransform(src, dst)
-bird = cv2.warpPerspective(mask, M, (320, 240))                       # 버드아이 뷰
+# (3) 비율 유지 + 회색 여백 (letterbox) — onnx_detector.py predict()
+img = cv2.resize(frame, (nw, nh), interpolation=cv2.INTER_LINEAR)
+img = cv2.copyMakeBorder(img, 위, 아래, 왼, 오, cv2.BORDER_CONSTANT, value=(114, 114, 114))
 ```
 
 | 함수 | 인풋 | 아웃풋 · 뜻 |
 |---|---|---|
-| ★ `cv2.resize(img, (W, H), interpolation)` | **`(너비, 높이)`** — `shape` 의 `(H, W)` 와 반대 | 크기 바뀐 이미지. 축소 `INTER_AREA`, 확대 `INTER_LINEAR` |
-| ★ `cv2.cvtColor(img, code)` | `COLOR_BGR2GRAY` · `COLOR_BGR2HSV` · `COLOR_GRAY2BGR` · `COLOR_BGR2RGB` | 색 공간 변환 (OpenCV 기본은 **BGR**) |
-| ★ `cv2.threshold(gray, 기준, 최대, type)` | `THRESH_BINARY` · `THRESH_OTSU` | `(사용된 기준값, 이진 이미지)` |
-| ★ `cv2.inRange(img, 하한, 상한)` | HSV 는 H 0~179, S · V 0~255 | 범위 안 = 255, 밖 = 0 인 마스크 |
-| ★ `cv2.bitwise_or` · `bitwise_and` · `bitwise_not` | 두 마스크 | 합치기 · 겹치는 부분 · 반전 |
-| ★ `cv2.morphologyEx(mask, op, kernel)` | `MORPH_OPEN`(잡음 제거) · `MORPH_CLOSE`(구멍 메우기) | 정리된 마스크 |
-| `cv2.erode` · `cv2.dilate` | 마스크, 커널 | 깎기 · 부풀리기 (OPEN = erode→dilate) |
-| `cv2.GaussianBlur(img, (5, 5), 0)` | 커널 크기(홀수) | 흐리게 (잡음 줄이기) |
-| `cv2.Canny(gray, 50, 150)` | 낮은 · 높은 임계값 | 경계선(엣지) 이미지 |
-| ★ `cv2.getPerspectiveTransform(src, dst)` | 점 4개씩 (`float32`) | 3×3 변환 행렬 `M` |
-| ★ `cv2.warpPerspective(img, M, (W, H))` | 이미지, 행렬, 출력 크기 | 원근 변환된 이미지 (버드아이 뷰) |
-| ★ `cv2.addWeighted(a, α, b, β, γ)` | 같은 크기 이미지 2장 | `a·α + b·β + γ` — 반투명 겹치기 |
-| ★ `cv2.copyMakeBorder(img, 위, 아래, 왼, 오, BORDER_CONSTANT, value)` | 여백 크기 · 색 | 테두리 붙인 이미지 (대시보드 칸 맞추기) |
-| `cv2.findContours(mask, RETR_EXTERNAL, CHAIN_APPROX_SIMPLE)` | 이진 마스크 | 윤곽선 목록 → `cv2.contourArea`, `cv2.boundingRect` |
-| `cv2.countNonZero(mask)` · `cv2.moments(mask)` | 마스크 | 흰 픽셀 수 · 무게중심 (`m10/m00`, `m01/m00`) |
-| `img[y1:y2, x1:x2]` | numpy 슬라이싱 | ROI 자르기 (**행 = y 먼저**) |
+| `cv2.resize(img, (W, H))` | **`(너비, 높이)`** — `shape` 의 `(H, W)` 와 반대 | 크기 바뀐 이미지 |
+| `cv2.resize(img, None, fx, fy)` | 가로 · 세로 배율 | 배율만큼 줄이거나 키운 이미지 |
+| `interpolation` | 줄일 때 `INTER_AREA`, 키울 때 `INTER_LINEAR` | 화질 · 속도 선택 |
+| `cv2.copyMakeBorder(img, t, b, l, r, BORDER_CONSTANT, value)` | 위 · 아래 · 왼 · 오 여백, 색 | 테두리 붙인 이미지 — YOLO 입력(정사각형)에 맞출 때 |
 
-#### ④ 그리기 (대시보드 · 박스 표시)
+---
+
+#### ④ 그리기 — 대시보드 · YOLO 박스 (`day5_drive.py:516~705`)
 
 ```python
-cv2.rectangle(img, (x1, y1), (x2, y2), (0, 255, 0), 2)                # 색은 (B, G, R), 두께 -1 = 채우기
-cv2.putText(img, "STOP 0.92", (x1, y1 - 5), cv2.FONT_HERSHEY_SIMPLEX,
-            0.5, (0, 0, 255), 1, cv2.LINE_AA)                         # 위치 = 글자 왼쪽 아래
-(tw, th), base = cv2.getTextSize("STOP", cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
-cv2.line(img, (160, 0), (160, 240), (255, 0, 0), 1)
-cv2.circle(img, (cx, cy), 4, (0, 255, 255), -1)
-cv2.arrowedLine(img, (160, 230), (cx, 150), (0, 255, 0), 2)
-cv2.polylines(img, [pts], True, (255, 255, 0), 1)
-cv2.fillPoly(mask, [pts], 255)
+_FONT = cv2.FONT_HERSHEY_SIMPLEX                                # 이 폴더에서 쓰는 글꼴은 이것 하나
+
+# 패널 아래 제목 띠 — _panel()
+cv2.rectangle(p, (0, H - 20), (W, H), (40, 40, 40), -1)         # 두께 -1 = 속 채우기
+cv2.putText(p, title, (5, H - 6), _FONT, 0.45, (255, 255, 255), 1)
+
+# 글자 가운데 정렬 — analysis_panel() 방향 카드
+(tw, th), base = cv2.getTextSize(label, _FONT, 0.5, 2)          # 글자 너비 · 높이 미리 계산
+cv2.putText(img, label, (261 - tw // 2, 84), _FONT, 0.5, color, 2, cv2.LINE_AA)
+
+# YOLO 박스 + 글자 배경 — dashboard()
+cv2.rectangle(cam, (x1, y1), (x2, y2), color, 4)                # 박스 테두리
+cv2.rectangle(cam, (x1, ty - th - 6), (x1 + tw + 8, ty + base), color, -1)  # 글자 배경 (먼저)
+cv2.putText(cam, "dice 89%", (x1 + 4, ty), _FONT, 0.4, (0, 0, 0), 2, cv2.LINE_AA)  # 글자 (나중)
+
+# 그 밖의 도형
+cv2.polylines(cam, [roi.astype(np.int32)], True, (0, 255, 0), 2)  # ROI 사다리꼴 (True = 닫힌 도형)
+cv2.line(img, (x, y0), (x, y1), (255, 80, 80), 1)                # 그래프 막대 · 구분선
+cv2.circle(img, (12, y), 4, color, -1)                            # 감지 표시 점 (-1 채움 / 1 테두리)
+cv2.arrowedLine(img, start, end, color, 6, tipLength=0.45)        # 조향 방향 화살표
+cv2.fillPoly(img, [np.array([[mx, y], [mx - 5, y + 8], [mx + 5, y + 8]], np.int32)], color)  # 삼각형 표시
 ```
 
 | 함수 | 인풋 | 뜻 |
 |---|---|---|
-| ★ `cv2.rectangle` | 왼쪽 위 · 오른쪽 아래 점, 색, 두께 | 사각형 (YOLO 박스) |
-| ★ `cv2.putText` | 글자, 왼쪽 아래 점, 글꼴, 크기, 색, 두께, `LINE_AA` | 글자 (**한글은 안 나옴** → 영문 사용) |
-| ★ `cv2.getTextSize` | 글자, 글꼴, 크기, 두께 | `((너비, 높이), baseline)` — 글자 배경 상자 크기 계산 |
-| ★ `cv2.line` · `cv2.circle` · `cv2.arrowedLine` | 점, 색, 두께 | 선 · 원 · 화살표 (조향 방향 표시) |
-| ★ `cv2.polylines` · `cv2.fillPoly` | 점 배열 목록 `[pts]` (`int32`) | 다각형 선 · 채운 다각형 (ROI 표시 · 마스크) |
+| `cv2.rectangle(img, (x1,y1), (x2,y2), 색, 두께)` | **왼쪽 위 · 오른쪽 아래**, 두께 `-1` = 채우기 | 사각형 (YOLO 박스 · 패널 배경) |
+| `cv2.putText(img, 글자, (x,y), 글꼴, 크기, 색, 두께, LINE_AA)` | 위치 = 글자의 **왼쪽 아래** | 글자 (**한글은 `???`** → 영문만) |
+| `cv2.getTextSize(글자, 글꼴, 크기, 두께)` | putText 와 같은 값 | `((너비, 높이), baseline)` — 가운데 정렬 · 배경 상자 크기 |
+| `cv2.line(img, p1, p2, 색, 두께)` | 두 점 | 직선 |
+| `cv2.circle(img, 중심, 반지름, 색, 두께)` | 중심점, 반지름 | 원 (`-1` 채움) |
+| `cv2.arrowedLine(img, 시작, 끝, 색, 두께, tipLength)` | `tipLength` = 화살촉 길이 비율 | 화살표 |
+| `cv2.polylines(img, [pts], 닫기, 색, 두께)` | 점 배열 목록 **`int32`** | 다각형 테두리 |
+| `cv2.fillPoly(img, [pts], 색)` | 점 배열 목록 **`int32`** | 채운 다각형 |
+| `cv2.LINE_AA` | 마지막 인자 | 글자 · 선 테두리를 부드럽게 (안티앨리어싱) |
 
-> ⚠ **자주 하는 실수 3가지**
-> 1. 색 순서는 **BGR** — `(0, 0, 255)` 가 빨강. `matplotlib` 으로 볼 때는 `COLOR_BGR2RGB` 로 바꾸기.
-> 2. 좌표 `(x, y)` · 크기 `(W, H)` 와 배열 `img[y, x]` · `shape = (H, W, C)` 의 순서가 **반대**.
-> 3. 그리기 함수는 **원본을 직접 바꿈** — 원본을 남기려면 `img.copy()` 에 그리기.
+**`putText` 크기 감 잡기** (`FONT_HERSHEY_SIMPLEX` 기준)
 
-### 8-9. OpenCV 심화 — `imshow` · 글꼴(font) · 사각형(rect)
+| `fontScale` | 대략 글자 높이 | 이 폴더 예 |
+|---|---|---|
+| `0.36 ~ 0.45` | 8 ~ 10 px | 분석 패널 작은 수치, 패널 제목 |
+| `0.5` | 11 px | 방향 라벨 (`STRAIGHT`) |
+| `0.8` | 17 px | 상태바 큰 글씨 (`GO` · `STOP`) |
 
-8-8 의 기본 함수를 **대시보드 · YOLO 박스 그리기** 에서 바로 쓸 수 있게 더 자세히 정리했습니다.
-`day5_drive.py` 의 `dashboard()` · `_panel()` 이 모두 이 세 가지(`rectangle` → `putText` → `imshow`)로 만들어집니다.
+---
 
-```mermaid
-flowchart LR
-    A["frame (BGR)"] --> B["img = frame.copy()<br/>원본 보존"]
-    B --> C["cv2.rectangle<br/>박스 · 배경 상자"]
-    C --> D["cv2.getTextSize<br/>글자 크기 계산"]
-    D --> E["cv2.putText<br/>라벨 · 수치"]
-    E --> F["np.hstack / vstack<br/>여러 화면 합치기"]
-    F --> G["cv2.imshow + waitKey(1)"]
-```
-
-#### ① `cv2.imshow` — 화면에 띄우기
+#### ⑤ 창 · 키보드 · 트랙바
 
 ```python
-import cv2, time
-import numpy as np
+# 창 미리 만들기 — day5_drive.py open_window()
+cv2.namedWindow(name, cv2.WINDOW_AUTOSIZE | cv2.WINDOW_GUI_NORMAL)   # 이미지 크기 그대로 + 툴바 없음
+cv2.moveWindow(name, 0, 0)                                          # 화면 왼쪽 위로
 
-cap = cv2.VideoCapture(0)
-cv2.namedWindow("cam", cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO)   # 창 크기 조절 + 비율 유지
-prev = time.time()
+# 매 프레임 — show() + safety.read_key()
+cv2.imshow(name, img)
+k = cv2.waitKey(1) & 0xFF                                           # ★ imshow 뒤에 꼭 (화면 갱신 + 키 읽기)
+if k == 27:                                                         # 27 = ESC,  ord(" ") = SPACE
+    ...
+cv2.destroyAllWindows()                                             # 종료할 때
 
-while True:
-    ok, frame = cap.read()
-    if not ok:
-        break
-
-    now = time.time()
-    fps = 1.0 / max(now - prev, 1e-6)
-    prev = now
-
-    img = frame.copy()                                            # 원본은 계산용으로 남김
-    cv2.putText(img, f"FPS {fps:.1f}", (5, 20), cv2.FONT_HERSHEY_SIMPLEX,
-                0.5, (0, 255, 0), 1, cv2.LINE_AA)
-
-    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-    gray3 = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)                # 1채널 → 3채널 (hstack 하려면 채널 수가 같아야 함)
-    cv2.imshow("cam", np.hstack([img, gray3]))                    # 두 화면을 한 창에 나란히
-
-    key = cv2.waitKey(1) & 0xFF                                   # ★ imshow 뒤에 반드시
-    if key in (ord("q"), 27):                                     # q 또는 ESC
-        break
-    if cv2.getWindowProperty("cam", cv2.WND_PROP_VISIBLE) < 1:    # 창의 X 버튼으로 닫았을 때
-        break
-
-cap.release()
-cv2.destroyAllWindows()
+# 설정 슬라이더 — settings_panel.py
+cv2.namedWindow("Settings", cv2.WINDOW_NORMAL)                      # 크기 조절 가능한 창
+cv2.resizeWindow("Settings", 500, 720)
+cv2.createTrackbar("Detect value", "Settings", 180, 255, lambda x: None)  # 이름, 창, 초기값, 최대값, 콜백
+v = cv2.getTrackbarPos("Detect value", "Settings")                  # 현재 값 읽기 (매 프레임)
+cv2.setTrackbarPos("Detect value", "Settings", 200)                 # 코드에서 값 바꾸기
 ```
 
-| 함수 · 옵션 | 인풋 | 뜻 · 주의 |
+| 함수 | 인풋 | 아웃풋 · 뜻 |
 |---|---|---|
-| ★ `cv2.imshow(이름, img)` | 창 이름(문자열), 이미지 | 같은 이름이면 **같은 창을 덮어씀** · 이름이 다르면 새 창 |
-| ★ `cv2.waitKey(ms)` | `1` = 실시간 루프, `0` = 키 누를 때까지 정지 | **이게 불려야 화면이 실제로 그려짐** (화면 갱신 + 키 입력) |
-| `cv2.namedWindow(이름, flag)` | `WINDOW_AUTOSIZE`(기본, 이미지 크기 고정) · `WINDOW_NORMAL`(크기 조절) · `WINDOW_KEEPRATIO` | `imshow` 전에 한 번만 |
-| `cv2.setWindowProperty(이름, WND_PROP_FULLSCREEN, WINDOW_FULLSCREEN)` | | 전체 화면 (모니터 연결 시연용) |
-| `cv2.getWindowProperty(이름, WND_PROP_VISIBLE)` | | `< 1` 이면 사용자가 창을 닫은 것 |
-| `cv2.destroyWindow(이름)` · `destroyAllWindows()` | | 창 하나 · 모두 닫기 |
-| `np.hstack([a, b])` · `np.vstack([a, b])` | 높이(가로 붙이기) · 너비(세로 붙이기)와 **채널 수**가 같아야 함 | 여러 화면을 한 창에 (대시보드 방식) |
-
-**`imshow` 가 이미지 자료형(dtype)에 따라 다르게 보이는 이유**
-
-| 이미지 | 보이는 방식 | 예 |
-|---|---|---|
-| `uint8` (0~255) | 그대로 | 카메라 `frame`, `mask` |
-| `float32` / `float64` | **0.0~1.0** 을 검정~흰색으로 → 255 같은 값은 전부 흰색 | `img.astype(np.float32)` 를 그대로 띄우면 하얗게 나옴 → `img / 255.0` 또는 `uint8` 로 바꾸기 |
-| 1채널 (H, W) | 흑백 | `gray`, 이진 `mask` |
-| 3채널 (H, W, 3) | **BGR** 로 해석 | RGB 이미지를 띄우면 빨강·파랑이 바뀜 |
+| `cv2.namedWindow(이름, flag)` | `WINDOW_AUTOSIZE`(크기 고정) · `WINDOW_NORMAL`(크기 조절) · `WINDOW_GUI_NORMAL`(툴바 없음) | 창 만들기 (`imshow` 전에 한 번) |
+| `cv2.moveWindow(이름, x, y)` · `cv2.resizeWindow(이름, W, H)` | | 창 위치 · 크기 |
+| `cv2.imshow(이름, img)` | 같은 이름이면 같은 창을 덮어씀 | 화면에 표시 |
+| `cv2.waitKey(ms)` | `1` = 실시간 루프 | 눌린 키 코드 (`& 0xFF` 후 없으면 `255`) — **이게 불려야 창이 실제로 그려짐** |
+| `cv2.destroyAllWindows()` | | 모든 창 닫기 |
+| `cv2.createTrackbar(이름, 창, 초기, 최대, 콜백)` | 값은 **0 ~ 최대 정수** | 슬라이더 만들기 |
+| `cv2.getTrackbarPos(이름, 창)` · `cv2.setTrackbarPos(이름, 창, 값)` | | 슬라이더 값 읽기 · 쓰기 |
 
 > ⚠ **`imshow` 가 안 될 때**
-> 1. 창이 회색/검정 → `waitKey` 를 안 불렀음.
-> 2. `cannot connect to X server` / `could not connect to display` → SSH 접속이라 화면이 없음 → `SHOW_SCREEN = False` 또는 VNC.
-> 3. 06(쓰레드) 에서 창이 멈춤 → `imshow` · `waitKey` · 트랙바는 **메인 쓰레드에서만**.
-> 4. 너무 느림 → 큰 이미지를 띄우는 중. `cv2.resize` 로 줄이거나(`SCREEN_SCALE`) 창 개수를 줄이기 (`speed_test.py` 의 ④-2 참고).
+> 1. 창이 회색 · 멈춤 → `waitKey` 를 안 불렀음.
+> 2. `cannot connect to X server` → SSH 접속이라 화면이 없음 → `config.py` 의 `SHOW_SCREEN = False` 또는 VNC.
+> 3. 06(쓰레드)에서 창이 멈춤 → `imshow` · `waitKey` · 트랙바는 **메인 쓰레드에서만**.
+> 4. 느림 → `SCREEN_SCALE` 를 줄이거나 `SCREEN_PANELS` 로 칸 수 줄이기 (`speed_test.py` ④ 참고).
 
-#### ② 글꼴(font) — `cv2.putText` · `cv2.getTextSize`
+---
 
-```python
-cv2.putText(img, text, org, fontFace, fontScale, color, thickness=1, lineType=cv2.LINE_8, bottomLeftOrigin=False)
-#               글자  (x, y)  글꼴      크기배율    (B,G,R)   두께            선 종류
-#                     ↑ 글자의 "왼쪽 아래" (기준선) 위치 — 사각형과 달리 왼쪽 위가 아님!
-```
+#### ⚠ OpenCV 에서 가장 많이 하는 실수 4가지
 
-**OpenCV 내장 글꼴 (Hershey) — 영문 · 숫자 · 기호만 지원**
+1. **색 순서는 BGR** — `(0, 0, 255)` 가 빨강. 채널 번호도 `img[:, :, 2]` 가 R (`weighted_gray` 참고).
+2. **순서가 반대** — 좌표 `(x, y)` · 크기 `(W, H)` ↔ 배열 `img[y, x]` · `shape = (H, W, C)`.
+3. **좌표는 정수** — 그리기 함수에 `float` 를 넣으면 에러 → `int()`, 점 배열은 `.astype(np.int32)`.
+4. **그리기는 원본을 바꿈** — 계산용 `frame` 에 그리지 말고 `cam = frame.copy()` 에 그리기 (`dashboard` 참고).
 
-| 상수 | 모양 | 추천 용도 |
-|---|---|---|
-| ★ `FONT_HERSHEY_SIMPLEX` | 기본 고딕체 | 라벨 · 수치 (이 폴더 `_FONT`) |
-| `FONT_HERSHEY_PLAIN` | 작고 가는 글씨 | 아주 작은 글자 (같은 scale 에서 SIMPLEX 의 약 절반 크기) |
-| `FONT_HERSHEY_DUPLEX` | SIMPLEX 보다 굵고 매끈 | 제목 |
-| `FONT_HERSHEY_COMPLEX` | 세리프(명조 느낌) | |
-| `FONT_HERSHEY_TRIPLEX` | 굵은 세리프 | |
-| `FONT_HERSHEY_COMPLEX_SMALL` | 작은 세리프 | |
-| `FONT_HERSHEY_SCRIPT_SIMPLEX` · `SCRIPT_COMPLEX` | 필기체 | 장식용 (읽기 어려움) |
-| `FONT_ITALIC` | 다른 글꼴에 `\|` 로 더함 | `cv2.FONT_HERSHEY_SIMPLEX \| cv2.FONT_ITALIC` |
-
-**크기 · 두께 · 선 종류 고르는 법**
-
-| 인자 | 값 | 팁 |
-|---|---|---|
-| `fontScale` | `0.35 ~ 0.5` (320×240 화면), `0.6 ~ 1.0` (640×480) | SIMPLEX 기준 scale 1.0 ≈ 글자 높이 약 22px. **화면 크기에 비례해서** 정하기 |
-| `thickness` | `1` (작은 글씨) · `2` (강조) | 작은 scale 에 두께 2 이상이면 글자가 뭉개짐 |
-| `lineType` | `cv2.LINE_AA` (부드럽게) · `cv2.LINE_8` (기본, 빠름) | 글자는 `LINE_AA` 추천. 아주 많은 글자를 매 프레임 그리면 `LINE_8` 이 약간 빠름 |
-| `org` | `(x, y)` **정수** | y 는 글자 **아래쪽** 기준 → 맨 위에 쓰려면 y ≥ 글자 높이 (예: `(5, 20)`) |
-
-**자주 쓰는 패턴**
-
-```python
-FONT = cv2.FONT_HERSHEY_SIMPLEX
-
-# (1) 글자 크기 알아내기 → 가운데 정렬 (day5_drive.py 의 방향 라벨과 같은 방식)
-(tw, th), base = cv2.getTextSize("LEFT", FONT, 0.5, 2)   # tw=너비, th=기준선 위 높이, base=기준선 아래(g, y 꼬리)
-cx = img.shape[1] // 2
-cv2.putText(img, "LEFT", (cx - tw // 2, 40), FONT, 0.5, (0, 255, 255), 2, cv2.LINE_AA)
-
-# (2) 외곽선 글씨 — 어떤 배경에서도 잘 보임 (검정 굵게 → 색 얇게, 같은 위치)
-def put_outline(img, text, org, scale=0.5, color=(255, 255, 255)):
-    cv2.putText(img, text, org, FONT, scale, (0, 0, 0), 3, cv2.LINE_AA)
-    cv2.putText(img, text, org, FONT, scale, color, 1, cv2.LINE_AA)
-
-# (3) 여러 줄 — putText 는 "\n" 을 줄바꿈하지 않음 → 줄마다 y 를 내려서
-lines = ["STATE: GO", "SPEED: 30", "DIFF : +1,200"]
-for i, line in enumerate(lines):
-    cv2.putText(img, line, (5, 18 + i * 16), FONT, 0.4, (255, 255, 255), 1, cv2.LINE_AA)
-```
-
-**한글 쓰기 (`putText` 는 한글이 `???` 로 나옴) → Pillow 사용**
-
-```python
-from PIL import ImageFont, ImageDraw, Image
-import numpy as np
-
-# Pi:  sudo apt install fonts-nanum  →  /usr/share/fonts/truetype/nanum/NanumGothic.ttf
-# Mac: /System/Library/Fonts/AppleSDGothicNeo.ttc
-KFONT = ImageFont.truetype("/usr/share/fonts/truetype/nanum/NanumGothic.ttf", 18)   # ★ 루프 밖에서 한 번만 로드
-
-def put_korean(img, text, xy, color=(255, 255, 255)):
-    pil = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))   # BGR → RGB
-    ImageDraw.Draw(pil).text(xy, text, font=KFONT, fill=color[::-1])  # (B,G,R) → (R,G,B)
-    return cv2.cvtColor(np.array(pil), cv2.COLOR_RGB2BGR)         # 다시 BGR
-    # xy 는 글자의 "왼쪽 위" (putText 와 다름)
-
-img = put_korean(img, "정지 표지판", (10, 10))
-```
-
-> 💡 한글 변환은 매 프레임 이미지 전체를 복사하므로 **느립니다** (Pi 에서 수 ms). 주행 화면은 영문, 한글은 캡처 · 발표용 화면에만 쓰는 것을 추천.
-
-#### ③ 사각형(rect) — `cv2.rectangle`
-
-```python
-cv2.rectangle(img, pt1, pt2, color, thickness=1, lineType=cv2.LINE_8)
-#                  (x1,y1) 왼쪽 위   (x2,y2) 오른쪽 아래    두께 -1 (= cv2.FILLED) → 속 채우기
-cv2.rectangle(img, (x, y, w, h), color, thickness)   # 두 번째 방식: (x, y, 너비, 높이) 튜플 하나
-```
-
-| 인자 | 값 | 주의 |
-|---|---|---|
-| `pt1`, `pt2` | `(x, y)` **정수 튜플** | `float` · `numpy.float32` 이면 에러 → `int()` 로 변환 |
-| `color` | `(B, G, R)` / 흑백 이미지는 `255` | `(0, 0, 255)` = 빨강 |
-| `thickness` | `1`, `2` … / `-1` · `cv2.FILLED` | `-1` 이면 꽉 채움 (배경 상자) |
-| 좌표 범위 | 이미지 밖이어도 에러 없음 (잘려서 그려짐) | 하지만 **ROI 자르기** `img[y1:y2, x1:x2]` 에 쓰려면 범위 안으로 맞춰야 함 |
-
-**사각형 좌표 형식 3가지 — YOLO · OpenCV 사이 변환**
-
-| 형식 | 뜻 | 나오는 곳 | `rectangle` 에 넣기 |
-|---|---|---|---|
-| `xyxy` | 왼쪽 위 `(x1, y1)`, 오른쪽 아래 `(x2, y2)` | YOLO `box.xyxy[0]` | `(x1, y1), (x2, y2)` 그대로 (int 변환) |
-| `xywh` (OpenCV) | 왼쪽 위 `(x, y)` + 너비 · 높이 | `cv2.boundingRect(contour)` | `(x, y), (x + w, y + h)` |
-| `xywh` (YOLO 중심) | **중심** `(cx, cy)` + 너비 · 높이 | YOLO `box.xywh[0]`, 라벨 `.txt` (0~1 비율) | `(cx - w/2, cy - h/2), (cx + w/2, cy + h/2)` (라벨 txt 는 × 이미지 W, H) |
-
-**자주 쓰는 패턴 — YOLO 박스 + 글자 배경 상자 + 반투명**
-
-```python
-FONT = cv2.FONT_HERSHEY_SIMPLEX
-
-def draw_box(img, xyxy, label, color=(0, 255, 0)):
-    h, w = img.shape[:2]
-    x1, y1, x2, y2 = map(int, xyxy)                               # ★ float → int
-    x1, y1 = max(0, x1), max(0, y1)                               # 이미지 안으로 자르기 (clamp)
-    x2, y2 = min(w - 1, x2), min(h - 1, y2)
-
-    cv2.rectangle(img, (x1, y1), (x2, y2), color, 2)              # (1) 박스 테두리
-
-    (tw, th), base = cv2.getTextSize(label, FONT, 0.45, 1)       # (2) 글자 크기 → 배경 상자 크기
-    ty = y1 - 4 if y1 - th - 6 > 0 else y1 + th + 4               #     위쪽에 공간 없으면 박스 안쪽에
-    cv2.rectangle(img, (x1, ty - th - 2), (x1 + tw + 4, ty + base), color, -1)   # 채운 상자
-    cv2.putText(img, label, (x1 + 2, ty), FONT, 0.45, (0, 0, 0), 1, cv2.LINE_AA)  # 그 위에 글자
-
-# YOLO 결과에 적용
-for box in results[0].boxes:
-    name = model.names[int(box.cls[0])]
-    draw_box(img, box.xyxy[0].tolist(), f"{name} {float(box.conf[0]):.2f}")
-
-# 반투명 사각형 (대시보드 패널 · 경고 영역) — rectangle 은 투명도가 없으므로 addWeighted 로 섞기
-overlay = img.copy()
-cv2.rectangle(overlay, (0, 200), (320, 240), (0, 0, 0), -1)
-img = cv2.addWeighted(overlay, 0.5, img, 0.5, 0)                  # 0.5 = 50% 투명
-
-# 사각형 영역만 잘라서 따로 보기 (ROI)
-roi = img[y1:y2, x1:x2]                                           # ★ 행(y) 먼저, 열(x) 나중
-cv2.imshow("roi", roi)
-```
-
-| 관련 함수 | 인풋 | 아웃풋 · 뜻 |
-|---|---|---|
-| `cv2.boundingRect(contour)` | 윤곽선 · 점 배열 | `(x, y, w, h)` — 감싸는 직사각형 |
-| `cv2.minAreaRect(contour)` | 윤곽선 | `((cx, cy), (w, h), 각도)` — 회전된 사각형 (차선 기울기) |
-| `cv2.boxPoints(rect)` | `minAreaRect` 결과 | 꼭짓점 4개 → `np.int32` 로 바꿔 `polylines` 로 그리기 |
-| `cv2.selectROI(창, img)` | 창 이름, 이미지 | 마우스로 드래그한 `(x, y, w, h)` (ROI 좌표 정할 때 편함, ENTER 로 확정) |
-| `cv2.addWeighted(a, α, b, β, γ)` | 같은 크기 이미지 2장 | 반투명 상자 · 마스크 겹쳐 보기 |
-
-> ⚠ **그리기 3원칙 (font · rect 공통)**
-> 1. **좌표는 정수, 순서는 `(x, y)`** — 배열 인덱스 `img[y, x]` 와 반대.
-> 2. **그리는 순서 = 쌓이는 순서** — 배경 상자(`-1`) 먼저, 글자 나중. 거꾸로 하면 글자가 가려짐.
-> 3. **그리기는 원본을 바꿈** — 차선 · YOLO 계산에 쓸 `frame` 에는 그리지 말고 `img = frame.copy()` 에 그리기 (박스 선이 차선 마스크에 흰색으로 잡히는 버그 예방).
+> 📌 이 폴더에서 쓰지 않는 함수(`imread` · `imwrite` · `Canny` · `findContours` · `GaussianBlur` 등)는
+> 필요해질 때 [OpenCV 공식 문서](https://docs.opencv.org/4.x/) 에서 찾아보세요.

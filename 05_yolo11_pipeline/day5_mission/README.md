@@ -1156,3 +1156,221 @@ cv2.fillPoly(mask, [pts], 255)
 > 1. 색 순서는 **BGR** — `(0, 0, 255)` 가 빨강. `matplotlib` 으로 볼 때는 `COLOR_BGR2RGB` 로 바꾸기.
 > 2. 좌표 `(x, y)` · 크기 `(W, H)` 와 배열 `img[y, x]` · `shape = (H, W, C)` 의 순서가 **반대**.
 > 3. 그리기 함수는 **원본을 직접 바꿈** — 원본을 남기려면 `img.copy()` 에 그리기.
+
+### 8-9. OpenCV 심화 — `imshow` · 글꼴(font) · 사각형(rect)
+
+8-8 의 기본 함수를 **대시보드 · YOLO 박스 그리기** 에서 바로 쓸 수 있게 더 자세히 정리했습니다.
+`day5_drive.py` 의 `dashboard()` · `_panel()` 이 모두 이 세 가지(`rectangle` → `putText` → `imshow`)로 만들어집니다.
+
+```mermaid
+flowchart LR
+    A["frame (BGR)"] --> B["img = frame.copy()<br/>원본 보존"]
+    B --> C["cv2.rectangle<br/>박스 · 배경 상자"]
+    C --> D["cv2.getTextSize<br/>글자 크기 계산"]
+    D --> E["cv2.putText<br/>라벨 · 수치"]
+    E --> F["np.hstack / vstack<br/>여러 화면 합치기"]
+    F --> G["cv2.imshow + waitKey(1)"]
+```
+
+#### ① `cv2.imshow` — 화면에 띄우기
+
+```python
+import cv2, time
+import numpy as np
+
+cap = cv2.VideoCapture(0)
+cv2.namedWindow("cam", cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO)   # 창 크기 조절 + 비율 유지
+prev = time.time()
+
+while True:
+    ok, frame = cap.read()
+    if not ok:
+        break
+
+    now = time.time()
+    fps = 1.0 / max(now - prev, 1e-6)
+    prev = now
+
+    img = frame.copy()                                            # 원본은 계산용으로 남김
+    cv2.putText(img, f"FPS {fps:.1f}", (5, 20), cv2.FONT_HERSHEY_SIMPLEX,
+                0.5, (0, 255, 0), 1, cv2.LINE_AA)
+
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    gray3 = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)                # 1채널 → 3채널 (hstack 하려면 채널 수가 같아야 함)
+    cv2.imshow("cam", np.hstack([img, gray3]))                    # 두 화면을 한 창에 나란히
+
+    key = cv2.waitKey(1) & 0xFF                                   # ★ imshow 뒤에 반드시
+    if key in (ord("q"), 27):                                     # q 또는 ESC
+        break
+    if cv2.getWindowProperty("cam", cv2.WND_PROP_VISIBLE) < 1:    # 창의 X 버튼으로 닫았을 때
+        break
+
+cap.release()
+cv2.destroyAllWindows()
+```
+
+| 함수 · 옵션 | 인풋 | 뜻 · 주의 |
+|---|---|---|
+| ★ `cv2.imshow(이름, img)` | 창 이름(문자열), 이미지 | 같은 이름이면 **같은 창을 덮어씀** · 이름이 다르면 새 창 |
+| ★ `cv2.waitKey(ms)` | `1` = 실시간 루프, `0` = 키 누를 때까지 정지 | **이게 불려야 화면이 실제로 그려짐** (화면 갱신 + 키 입력) |
+| `cv2.namedWindow(이름, flag)` | `WINDOW_AUTOSIZE`(기본, 이미지 크기 고정) · `WINDOW_NORMAL`(크기 조절) · `WINDOW_KEEPRATIO` | `imshow` 전에 한 번만 |
+| `cv2.setWindowProperty(이름, WND_PROP_FULLSCREEN, WINDOW_FULLSCREEN)` | | 전체 화면 (모니터 연결 시연용) |
+| `cv2.getWindowProperty(이름, WND_PROP_VISIBLE)` | | `< 1` 이면 사용자가 창을 닫은 것 |
+| `cv2.destroyWindow(이름)` · `destroyAllWindows()` | | 창 하나 · 모두 닫기 |
+| `np.hstack([a, b])` · `np.vstack([a, b])` | 높이(가로 붙이기) · 너비(세로 붙이기)와 **채널 수**가 같아야 함 | 여러 화면을 한 창에 (대시보드 방식) |
+
+**`imshow` 가 이미지 자료형(dtype)에 따라 다르게 보이는 이유**
+
+| 이미지 | 보이는 방식 | 예 |
+|---|---|---|
+| `uint8` (0~255) | 그대로 | 카메라 `frame`, `mask` |
+| `float32` / `float64` | **0.0~1.0** 을 검정~흰색으로 → 255 같은 값은 전부 흰색 | `img.astype(np.float32)` 를 그대로 띄우면 하얗게 나옴 → `img / 255.0` 또는 `uint8` 로 바꾸기 |
+| 1채널 (H, W) | 흑백 | `gray`, 이진 `mask` |
+| 3채널 (H, W, 3) | **BGR** 로 해석 | RGB 이미지를 띄우면 빨강·파랑이 바뀜 |
+
+> ⚠ **`imshow` 가 안 될 때**
+> 1. 창이 회색/검정 → `waitKey` 를 안 불렀음.
+> 2. `cannot connect to X server` / `could not connect to display` → SSH 접속이라 화면이 없음 → `SHOW_SCREEN = False` 또는 VNC.
+> 3. 06(쓰레드) 에서 창이 멈춤 → `imshow` · `waitKey` · 트랙바는 **메인 쓰레드에서만**.
+> 4. 너무 느림 → 큰 이미지를 띄우는 중. `cv2.resize` 로 줄이거나(`SCREEN_SCALE`) 창 개수를 줄이기 (`speed_test.py` 의 ④-2 참고).
+
+#### ② 글꼴(font) — `cv2.putText` · `cv2.getTextSize`
+
+```python
+cv2.putText(img, text, org, fontFace, fontScale, color, thickness=1, lineType=cv2.LINE_8, bottomLeftOrigin=False)
+#               글자  (x, y)  글꼴      크기배율    (B,G,R)   두께            선 종류
+#                     ↑ 글자의 "왼쪽 아래" (기준선) 위치 — 사각형과 달리 왼쪽 위가 아님!
+```
+
+**OpenCV 내장 글꼴 (Hershey) — 영문 · 숫자 · 기호만 지원**
+
+| 상수 | 모양 | 추천 용도 |
+|---|---|---|
+| ★ `FONT_HERSHEY_SIMPLEX` | 기본 고딕체 | 라벨 · 수치 (이 폴더 `_FONT`) |
+| `FONT_HERSHEY_PLAIN` | 작고 가는 글씨 | 아주 작은 글자 (같은 scale 에서 SIMPLEX 의 약 절반 크기) |
+| `FONT_HERSHEY_DUPLEX` | SIMPLEX 보다 굵고 매끈 | 제목 |
+| `FONT_HERSHEY_COMPLEX` | 세리프(명조 느낌) | |
+| `FONT_HERSHEY_TRIPLEX` | 굵은 세리프 | |
+| `FONT_HERSHEY_COMPLEX_SMALL` | 작은 세리프 | |
+| `FONT_HERSHEY_SCRIPT_SIMPLEX` · `SCRIPT_COMPLEX` | 필기체 | 장식용 (읽기 어려움) |
+| `FONT_ITALIC` | 다른 글꼴에 `\|` 로 더함 | `cv2.FONT_HERSHEY_SIMPLEX \| cv2.FONT_ITALIC` |
+
+**크기 · 두께 · 선 종류 고르는 법**
+
+| 인자 | 값 | 팁 |
+|---|---|---|
+| `fontScale` | `0.35 ~ 0.5` (320×240 화면), `0.6 ~ 1.0` (640×480) | SIMPLEX 기준 scale 1.0 ≈ 글자 높이 약 22px. **화면 크기에 비례해서** 정하기 |
+| `thickness` | `1` (작은 글씨) · `2` (강조) | 작은 scale 에 두께 2 이상이면 글자가 뭉개짐 |
+| `lineType` | `cv2.LINE_AA` (부드럽게) · `cv2.LINE_8` (기본, 빠름) | 글자는 `LINE_AA` 추천. 아주 많은 글자를 매 프레임 그리면 `LINE_8` 이 약간 빠름 |
+| `org` | `(x, y)` **정수** | y 는 글자 **아래쪽** 기준 → 맨 위에 쓰려면 y ≥ 글자 높이 (예: `(5, 20)`) |
+
+**자주 쓰는 패턴**
+
+```python
+FONT = cv2.FONT_HERSHEY_SIMPLEX
+
+# (1) 글자 크기 알아내기 → 가운데 정렬 (day5_drive.py 의 방향 라벨과 같은 방식)
+(tw, th), base = cv2.getTextSize("LEFT", FONT, 0.5, 2)   # tw=너비, th=기준선 위 높이, base=기준선 아래(g, y 꼬리)
+cx = img.shape[1] // 2
+cv2.putText(img, "LEFT", (cx - tw // 2, 40), FONT, 0.5, (0, 255, 255), 2, cv2.LINE_AA)
+
+# (2) 외곽선 글씨 — 어떤 배경에서도 잘 보임 (검정 굵게 → 색 얇게, 같은 위치)
+def put_outline(img, text, org, scale=0.5, color=(255, 255, 255)):
+    cv2.putText(img, text, org, FONT, scale, (0, 0, 0), 3, cv2.LINE_AA)
+    cv2.putText(img, text, org, FONT, scale, color, 1, cv2.LINE_AA)
+
+# (3) 여러 줄 — putText 는 "\n" 을 줄바꿈하지 않음 → 줄마다 y 를 내려서
+lines = ["STATE: GO", "SPEED: 30", "DIFF : +1,200"]
+for i, line in enumerate(lines):
+    cv2.putText(img, line, (5, 18 + i * 16), FONT, 0.4, (255, 255, 255), 1, cv2.LINE_AA)
+```
+
+**한글 쓰기 (`putText` 는 한글이 `???` 로 나옴) → Pillow 사용**
+
+```python
+from PIL import ImageFont, ImageDraw, Image
+import numpy as np
+
+# Pi:  sudo apt install fonts-nanum  →  /usr/share/fonts/truetype/nanum/NanumGothic.ttf
+# Mac: /System/Library/Fonts/AppleSDGothicNeo.ttc
+KFONT = ImageFont.truetype("/usr/share/fonts/truetype/nanum/NanumGothic.ttf", 18)   # ★ 루프 밖에서 한 번만 로드
+
+def put_korean(img, text, xy, color=(255, 255, 255)):
+    pil = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))   # BGR → RGB
+    ImageDraw.Draw(pil).text(xy, text, font=KFONT, fill=color[::-1])  # (B,G,R) → (R,G,B)
+    return cv2.cvtColor(np.array(pil), cv2.COLOR_RGB2BGR)         # 다시 BGR
+    # xy 는 글자의 "왼쪽 위" (putText 와 다름)
+
+img = put_korean(img, "정지 표지판", (10, 10))
+```
+
+> 💡 한글 변환은 매 프레임 이미지 전체를 복사하므로 **느립니다** (Pi 에서 수 ms). 주행 화면은 영문, 한글은 캡처 · 발표용 화면에만 쓰는 것을 추천.
+
+#### ③ 사각형(rect) — `cv2.rectangle`
+
+```python
+cv2.rectangle(img, pt1, pt2, color, thickness=1, lineType=cv2.LINE_8)
+#                  (x1,y1) 왼쪽 위   (x2,y2) 오른쪽 아래    두께 -1 (= cv2.FILLED) → 속 채우기
+cv2.rectangle(img, (x, y, w, h), color, thickness)   # 두 번째 방식: (x, y, 너비, 높이) 튜플 하나
+```
+
+| 인자 | 값 | 주의 |
+|---|---|---|
+| `pt1`, `pt2` | `(x, y)` **정수 튜플** | `float` · `numpy.float32` 이면 에러 → `int()` 로 변환 |
+| `color` | `(B, G, R)` / 흑백 이미지는 `255` | `(0, 0, 255)` = 빨강 |
+| `thickness` | `1`, `2` … / `-1` · `cv2.FILLED` | `-1` 이면 꽉 채움 (배경 상자) |
+| 좌표 범위 | 이미지 밖이어도 에러 없음 (잘려서 그려짐) | 하지만 **ROI 자르기** `img[y1:y2, x1:x2]` 에 쓰려면 범위 안으로 맞춰야 함 |
+
+**사각형 좌표 형식 3가지 — YOLO · OpenCV 사이 변환**
+
+| 형식 | 뜻 | 나오는 곳 | `rectangle` 에 넣기 |
+|---|---|---|---|
+| `xyxy` | 왼쪽 위 `(x1, y1)`, 오른쪽 아래 `(x2, y2)` | YOLO `box.xyxy[0]` | `(x1, y1), (x2, y2)` 그대로 (int 변환) |
+| `xywh` (OpenCV) | 왼쪽 위 `(x, y)` + 너비 · 높이 | `cv2.boundingRect(contour)` | `(x, y), (x + w, y + h)` |
+| `xywh` (YOLO 중심) | **중심** `(cx, cy)` + 너비 · 높이 | YOLO `box.xywh[0]`, 라벨 `.txt` (0~1 비율) | `(cx - w/2, cy - h/2), (cx + w/2, cy + h/2)` (라벨 txt 는 × 이미지 W, H) |
+
+**자주 쓰는 패턴 — YOLO 박스 + 글자 배경 상자 + 반투명**
+
+```python
+FONT = cv2.FONT_HERSHEY_SIMPLEX
+
+def draw_box(img, xyxy, label, color=(0, 255, 0)):
+    h, w = img.shape[:2]
+    x1, y1, x2, y2 = map(int, xyxy)                               # ★ float → int
+    x1, y1 = max(0, x1), max(0, y1)                               # 이미지 안으로 자르기 (clamp)
+    x2, y2 = min(w - 1, x2), min(h - 1, y2)
+
+    cv2.rectangle(img, (x1, y1), (x2, y2), color, 2)              # (1) 박스 테두리
+
+    (tw, th), base = cv2.getTextSize(label, FONT, 0.45, 1)       # (2) 글자 크기 → 배경 상자 크기
+    ty = y1 - 4 if y1 - th - 6 > 0 else y1 + th + 4               #     위쪽에 공간 없으면 박스 안쪽에
+    cv2.rectangle(img, (x1, ty - th - 2), (x1 + tw + 4, ty + base), color, -1)   # 채운 상자
+    cv2.putText(img, label, (x1 + 2, ty), FONT, 0.45, (0, 0, 0), 1, cv2.LINE_AA)  # 그 위에 글자
+
+# YOLO 결과에 적용
+for box in results[0].boxes:
+    name = model.names[int(box.cls[0])]
+    draw_box(img, box.xyxy[0].tolist(), f"{name} {float(box.conf[0]):.2f}")
+
+# 반투명 사각형 (대시보드 패널 · 경고 영역) — rectangle 은 투명도가 없으므로 addWeighted 로 섞기
+overlay = img.copy()
+cv2.rectangle(overlay, (0, 200), (320, 240), (0, 0, 0), -1)
+img = cv2.addWeighted(overlay, 0.5, img, 0.5, 0)                  # 0.5 = 50% 투명
+
+# 사각형 영역만 잘라서 따로 보기 (ROI)
+roi = img[y1:y2, x1:x2]                                           # ★ 행(y) 먼저, 열(x) 나중
+cv2.imshow("roi", roi)
+```
+
+| 관련 함수 | 인풋 | 아웃풋 · 뜻 |
+|---|---|---|
+| `cv2.boundingRect(contour)` | 윤곽선 · 점 배열 | `(x, y, w, h)` — 감싸는 직사각형 |
+| `cv2.minAreaRect(contour)` | 윤곽선 | `((cx, cy), (w, h), 각도)` — 회전된 사각형 (차선 기울기) |
+| `cv2.boxPoints(rect)` | `minAreaRect` 결과 | 꼭짓점 4개 → `np.int32` 로 바꿔 `polylines` 로 그리기 |
+| `cv2.selectROI(창, img)` | 창 이름, 이미지 | 마우스로 드래그한 `(x, y, w, h)` (ROI 좌표 정할 때 편함, ENTER 로 확정) |
+| `cv2.addWeighted(a, α, b, β, γ)` | 같은 크기 이미지 2장 | 반투명 상자 · 마스크 겹쳐 보기 |
+
+> ⚠ **그리기 3원칙 (font · rect 공통)**
+> 1. **좌표는 정수, 순서는 `(x, y)`** — 배열 인덱스 `img[y, x]` 와 반대.
+> 2. **그리는 순서 = 쌓이는 순서** — 배경 상자(`-1`) 먼저, 글자 나중. 거꾸로 하면 글자가 가려짐.
+> 3. **그리기는 원본을 바꿈** — 차선 · YOLO 계산에 쓸 `frame` 에는 그리지 말고 `img = frame.copy()` 에 그리기 (박스 선이 차선 마스크에 흰색으로 잡히는 버그 예방).
